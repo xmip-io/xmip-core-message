@@ -7,6 +7,20 @@ presets a Message declares, `MessageTreatment::CONVERSATION`, `BUSINESS` (the
 default) and `PASS_THROUGH`, are written here beside the type — and the shape
 readers and records the content technologies share (ADR-0044).
 
+A shape says what received content is before any Contract judges it or any
+Path selects in it (ADR-0047): `Shape` turns a Stream into the parts that
+become a Message's Sections and names the message type the content
+announces, where it announces one. This crate owns the trait and the choice
+(`choose`); each technology mounted under it owns one shape, and `binary`,
+which takes everything, is asked last.
+
+The record walk the delimited and the positioned shapes share is here once
+(`record`): a comma-separated values (CSV) file's records of fields, a field
+quoted where it carries the separator, a line break or the quote, and a
+fixed-width file's lines cut at the positions a caller names; and
+delimited records read a piece of a Stream at a time (`record::Walked`),
+never cutting a record between two pieces.
+
 The Protocol Buffers wire format is here once, both halves (`protobuf`):
 the walk the protobuf shape sections by and the protobuf contract checks a
 schema against, and the writer — a tag, a varint, eight bytes, a
