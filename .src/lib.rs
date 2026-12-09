@@ -142,7 +142,7 @@ pub struct MessageSection {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
-    message_id: MessageId,
+    id: MessageId,
     previous_message_id: Option<MessageId>,
     generation: u32,
     created_by: MessageCreationSource,
@@ -160,7 +160,7 @@ impl Message {
         treatment: MessageTreatment,
     ) -> Self {
         Self {
-            message_id,
+            id: message_id,
             previous_message_id: None,
             generation: 0,
             created_by: MessageCreationSource::Receive,
@@ -170,8 +170,9 @@ impl Message {
         }
     }
 
+    #[must_use]
     pub const fn message_id(&self) -> MessageId {
-        self.message_id
+        self.id
     }
 
     /// The Message this one was derived from, if any.
@@ -179,23 +180,28 @@ impl Message {
     /// This is generation lineage within one publication, not the Journey
     /// chain. `previous_journey_id` on the Journey is the separate question of
     /// which Journey a split came out of.
+    #[must_use]
     pub const fn previous_message_id(&self) -> Option<MessageId> {
         self.previous_message_id
     }
 
     /// How many times content or metadata has changed since Receive.
+    #[must_use]
     pub const fn generation(&self) -> u32 {
         self.generation
     }
 
+    #[must_use]
     pub const fn created_by(&self) -> MessageCreationSource {
         self.created_by
     }
 
+    #[must_use]
     pub const fn treatment(&self) -> MessageTreatment {
         self.treatment
     }
 
+    #[must_use]
     pub fn sections(&self) -> &[MessageSection] {
         &self.sections
     }
@@ -211,6 +217,7 @@ impl Message {
             .sum()
     }
 
+    #[must_use]
     pub fn context(&self) -> &MessageContext {
         &self.context
     }
@@ -222,6 +229,7 @@ impl Message {
     ///
     /// The Sections are new because their Streams are new. Nothing was edited —
     /// the previous generation is still exactly as it was.
+    #[must_use]
     pub fn transformed(
         &self,
         message_id: MessageId,
@@ -230,8 +238,8 @@ impl Message {
         created_by: MessageCreationSource,
     ) -> Self {
         Self {
-            message_id,
-            previous_message_id: Some(self.message_id),
+            id: message_id,
+            previous_message_id: Some(self.id),
             generation: self.generation + 1,
             created_by,
             treatment: self.treatment,
@@ -244,10 +252,11 @@ impl Message {
     ///
     /// The Sections are shared with the previous generation rather than copied,
     /// which is the payoff for the Stream being immutable.
+    #[must_use]
     pub fn assigned(&self, message_id: MessageId, context: MessageContext) -> Self {
         Self {
-            message_id,
-            previous_message_id: Some(self.message_id),
+            id: message_id,
+            previous_message_id: Some(self.id),
             generation: self.generation + 1,
             created_by: MessageCreationSource::Assignment,
             treatment: self.treatment,
@@ -260,6 +269,7 @@ impl Message {
     /// its own content, whether split in a Work Process or as the Stream was
     /// received (ADR-0031, amendment 2026-10-22: *One splitting
     /// implementation, placed once, is called from both*).
+    #[must_use]
     pub fn debatched(
         &self,
         message_id: MessageId,
@@ -360,8 +370,9 @@ mod tests {
     #[test]
     fn the_previous_generation_is_untouched() {
         let first = received();
-        let _ = first.assigned(MessageId::new(2), MessageContext::new());
+        let second = first.assigned(MessageId::new(2), MessageContext::new());
 
+        assert_eq!(second.generation(), 1);
         assert_eq!(first.generation(), 0);
         assert_eq!(first.previous_message_id(), None);
         assert_eq!(first.created_by(), MessageCreationSource::Receive);
@@ -419,6 +430,6 @@ mod tests {
         // Subscriptions, each opening its own Journey. If this compiles with a
         // journey accessor again, that decision has been undone by accident.
         let message = received();
-        let _ = message.message_id();
+        assert_eq!(message.message_id(), MessageId::new(1));
     }
 }

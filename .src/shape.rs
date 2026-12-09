@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(fallback.map(Shape::technology), Some("binary"));
 
         let nothing = choose(&[&Lines], &stream(b"ab", None)).expect("held");
-        assert!(nothing.is_none());
+        assert_eq!(nothing.map(Shape::technology), None);
     }
 
     #[test]

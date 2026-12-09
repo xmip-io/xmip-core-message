@@ -24,7 +24,7 @@ pub fn text(bytes: &[u8]) -> Result<(), Stop> {
     if let Some(at) = bytes.iter().position(|byte| *byte == 0) {
         return Err(("a NUL byte", at));
     }
-    std::str::from_utf8(bytes)
+    str::from_utf8(bytes)
         .map(|_| ())
         .map_err(|error| ("not UTF-8", error.valid_up_to()))
 }
@@ -92,11 +92,8 @@ impl Delimited {
         let mut quoted = false;
         for byte in &bytes[line] {
             if *byte == b'"' {
-                quoted = !quoted;
-            } else if let Some(index) = (!quoted)
-                .then(|| SEPARATORS.iter().position(|s| s == byte))
-                .flatten()
-            {
+                quoted.toggle();
+            } else if !quoted && let Some(index) = SEPARATORS.iter().position(|s| s == byte) {
                 counts[index] += 1;
             }
         }
@@ -111,9 +108,9 @@ impl Delimited {
     /// The records of `bytes`, in order, each stopping the walk where it
     /// cannot be cut.
     #[must_use]
-    pub const fn records<'a>(&self, bytes: &'a [u8]) -> Records<'a> {
+    pub const fn records(self, bytes: &[u8]) -> Records<'_> {
         Records {
-            delimited: *self,
+            delimited: self,
             bytes,
             at: 0,
             number: 0,
@@ -124,7 +121,7 @@ impl Delimited {
     /// The text of a field as written: a quoted field without its quotes
     /// and with its doubled quotes made single, any other field as it is.
     #[must_use]
-    pub fn unquote(&self, field: &[u8]) -> Vec<u8> {
+    pub fn unquote(self, field: &[u8]) -> Vec<u8> {
         let Some(inner) = field.strip_circumfix(&[self.quote], &[self.quote]) else {
             return field.to_vec();
         };

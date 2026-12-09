@@ -18,7 +18,7 @@ use crate::scan;
 use std::ops::Range;
 
 /// The largest field number the format allows.
-const LARGEST_FIELD: u64 = (1 << 29) - 1;
+const LARGEST_FIELD: u32 = (1 << 29) - 1;
 
 /// How a field's value is carried, named as the specification names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +204,7 @@ pub struct Tag {
 /// the departure, and it is found at the tag; read the value first and the
 /// same bytes read as a length run past the end, and the operator is told
 /// the message is cut short instead of which field is wrong.
+#[derive(Debug)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -248,11 +249,10 @@ impl<'a> Reader<'a> {
     fn any_tag(&mut self) -> Result<(Tag, bool), Stop> {
         let at = self.at;
         let (raw, next) = scan::varint(self.bytes, at)?;
-        let number = match raw >> 3 {
-            n @ 1..=LARGEST_FIELD => {
-                u32::try_from(n).map_err(|_| ("a field number too large", at))?
-            }
-            _ => return Err(("a field number outside the format's range", at)),
+        // A number past u32 is past the format's range too, so both are one
+        // refusal.
+        let Ok(number @ 1..=LARGEST_FIELD) = u32::try_from(raw >> 3) else {
+            return Err(("a field number outside the format's range", at));
         };
         let (wire, closes) = match raw & 7 {
             0 => (WireType::Varint, false),
@@ -275,7 +275,9 @@ impl<'a> Reader<'a> {
             WireType::I32 => at..at + 4,
             WireType::Len => {
                 let (length, start) = scan::varint(self.bytes, at)?;
-                let length = usize::try_from(length).map_err(|_| ("a length too large", at))?;
+                let Ok(length) = usize::try_from(length) else {
+                    return Err(("a length too large", at));
+                };
                 start..start.saturating_add(length)
             }
             WireType::Group => return self.group(tag, depth),
@@ -292,8 +294,9 @@ impl<'a> Reader<'a> {
     /// level `depth + 1`, read to [`codec::depth::MAX_DEPTH`] and refused
     /// past it rather than the stack.
     fn group(&mut self, open: Tag, depth: usize) -> Result<Range<usize>, Stop> {
-        codec::depth::within(depth + 1, "a Protocol Buffers group")
-            .map_err(|_| ("groups nest past the levels Xmip reads", open.at))?;
+        if codec::depth::within(depth + 1, "a Protocol Buffers group").is_err() {
+            return Err(("groups nest past the levels Xmip reads", open.at));
+        }
         let start = self.at;
         while self.at < self.end {
             match self.any_tag()? {
@@ -311,6 +314,7 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn what_is_written_walks_back_as_the_fields_it_wrote() {
@@ -334,7 +338,7 @@ mod tests {
                 (3, WireType::Len)
             ]
         );
-        let bits = u64::from_le_bytes(out[walked[1].value.clone()].try_into().expect("eight"));
+        let bits = u64::from_le_bytes(*out[walked[1].value.clone()].as_array().expect("eight"));
         assert!((f64::from_bits(bits) - 7.5).abs() < f64::EPSILON);
         let inner = fields(&out, walked[2].value.clone()).expect("walks");
         assert_eq!(&out[inner[0].value.clone()], b"testing");
@@ -370,8 +374,9 @@ mod tests {
         // Groups of field 1, nested `levels` deep, each closed.
         let nested = |levels: usize| [vec![0x0b; levels], vec![0x0c; levels]].concat();
         let most = codec::depth::MAX_DEPTH;
-        assert!(
-            super::fields(&nested(most), 0..2 * most).is_ok(),
+        assert_matches!(
+            super::fields(&nested(most), 0..2 * most),
+            Ok(_),
             "the last level"
         );
         assert_eq!(
