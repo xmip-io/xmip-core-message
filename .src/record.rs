@@ -87,10 +87,15 @@ impl Delimited {
     /// semicolon, tab and pipe; `None` when the first line uses none.
     #[must_use]
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
-        let line = lines(bytes).into_iter().next()?;
+        // The first line alone, never every line's range: a `\r` before its
+        // `\n` is neither a separator nor a quote, so it is left on.
+        let line = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes, |end| &bytes[..end]);
         let mut counts = [0usize; SEPARATORS.len()];
         let mut quoted = false;
-        for byte in &bytes[line] {
+        for byte in line {
             if *byte == b'"' {
                 quoted.toggle();
             } else if !quoted && let Some(index) = SEPARATORS.iter().position(|s| s == byte) {
