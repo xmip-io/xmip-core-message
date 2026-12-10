@@ -174,7 +174,7 @@ impl Message {
             })
             .collect::<Result<Vec<_>, CodecError>>()?;
         Ok(Self {
-            message_id: recorded.message_id,
+            id: recorded.message_id,
             previous_message_id: recorded.previous_message_id,
             generation: recorded.generation,
             created_by: recorded.created_by,
@@ -211,7 +211,7 @@ struct RecordedSection<'a> {
 impl<'a> Recorded<'a> {
     fn of(message: &'a Message) -> Self {
         Self {
-            message_id: message.message_id,
+            message_id: message.id,
             previous_message_id: message.previous_message_id,
             generation: message.generation,
             created_by: message.created_by,
@@ -254,8 +254,9 @@ impl Form for Recorded<'_> {
     fn read(cursor: &mut Cursor<'_>) -> codec::Result<Self> {
         let message_id = MessageId::new(cursor.u128_be()?);
         let previous_message_id = read_optional(cursor, |c| Ok(MessageId::new(c.u128_be()?)))?;
-        let generation = u32::try_from(cursor.varint()?)
-            .map_err(|_| CodecError::new("a Message's generation past u32"))?;
+        let Ok(generation) = u32::try_from(cursor.varint()?) else {
+            return Err(CodecError::new("a Message's generation past u32"));
+        };
         let created_by = placed(&SOURCES, cursor.byte()?, "Message creation source")?;
         let treatment = MessageTreatment {
             priority: placed(&PRIORITIES, cursor.byte()?, "Message priority")?,
@@ -344,6 +345,7 @@ fn read_scalar(cursor: &mut Cursor<'_>) -> Result<ScalarValue, CodecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn context() -> MessageContext {
         MessageContext::new()
@@ -386,9 +388,14 @@ mod tests {
         }
     }
 
-    /// Where the one Stream the tests keep is read from.
+    /// Where the one Stream the tests keep is read from; any other is not
+    /// kept.
     fn ledger(stream: StreamId) -> Result<(u64, Arc<dyn Content>), CodecError> {
-        assert_eq!(stream, StreamId::new(3));
+        if stream != StreamId::new(3) {
+            return Err(CodecError::new(format!(
+                "the Ledger keeps no Stream {stream:?}"
+            )));
+        }
         Ok((8, Arc::new(Kept(b"<Order/>"))))
     }
 
@@ -471,16 +478,17 @@ mod tests {
     fn bytes_that_are_not_a_record_are_refused() {
         let record = received().record();
         for cut in [0, 1, 17, record.len() - 1] {
-            assert!(
-                Message::from_record(&record[..cut], ledger).is_err(),
+            assert_matches!(
+                Message::from_record(&record[..cut], ledger),
+                Err(_),
                 "{cut}"
             );
         }
         let longer = [record.as_slice(), &[0]].concat();
-        assert!(Message::from_record(&longer, ledger).is_err());
+        assert_matches!(Message::from_record(&longer, ledger), Err(_));
         let mut other_form = record;
         other_form[0] = FORM + 1;
-        assert!(Message::from_record(&other_form, ledger).is_err());
+        assert_matches!(Message::from_record(&other_form, ledger), Err(_));
     }
 
     #[test]

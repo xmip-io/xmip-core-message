@@ -24,3 +24,4 @@ context = { workspace = true }
 codec = { workspace = true }
 
 [lints]
+workspace = true

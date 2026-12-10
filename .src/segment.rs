@@ -99,10 +99,10 @@ impl Delimiters {
 
     /// The segments of `bytes`, one at a time, in the order they lie.
     #[must_use]
-    pub const fn walk<'a>(&self, bytes: &'a [u8]) -> Walk<'a> {
+    pub const fn walk(self, bytes: &[u8]) -> Walk<'_> {
         Walk {
             bytes,
-            delimiters: *self,
+            delimiters: self,
             at: 0,
             walked: false,
             ended: false,
@@ -112,7 +112,7 @@ impl Delimiters {
     /// `bytes` with every release character taken out and the byte it
     /// released kept: `?+` is `+`, `??` is `?`.
     #[must_use]
-    pub fn unreleased(&self, bytes: &[u8]) -> Vec<u8> {
+    pub fn unreleased(self, bytes: &[u8]) -> Vec<u8> {
         let Some(release) = self.release else {
             return bytes.to_vec();
         };
@@ -132,7 +132,7 @@ impl Delimiters {
     /// Where the first byte `stops` takes lies in `bytes` from `from`, a
     /// byte a release stands before passed over, else the end; and whether
     /// a release was passed on the way.
-    fn scan(&self, bytes: &[u8], from: usize, stops: impl Fn(u8) -> bool) -> (usize, bool) {
+    fn scan(self, bytes: &[u8], from: usize, stops: impl Fn(u8) -> bool) -> (usize, bool) {
         let mut at = from;
         let mut released = false;
         while let Some(&byte) = bytes.get(at) {
@@ -151,7 +151,7 @@ impl Delimiters {
     /// Where a segment starts at or after `from`: whitespace passed over
     /// that is not the terminator, or every line break and nothing else
     /// where every line break ends a segment.
-    fn start(&self, bytes: &[u8], from: usize) -> usize {
+    fn start(self, bytes: &[u8], from: usize) -> usize {
         let mut at = from;
         while let Some(&byte) = bytes.get(at) {
             let between = if self.line_breaks {
@@ -170,7 +170,7 @@ impl Delimiters {
     /// Where the segment that starts at `from` ends: at its terminator, the
     /// first no release stands before, or at the first line break where
     /// every line break ends one; none where nothing ends it.
-    fn end(&self, bytes: &[u8], from: usize) -> Option<usize> {
+    fn end(self, bytes: &[u8], from: usize) -> Option<usize> {
         let terminator = self.terminator;
         let line_break = |byte: u8| byte == b'\r' || byte == b'\n';
         match self.release {
@@ -190,7 +190,7 @@ impl Delimiters {
     /// release characters stands before it, each pair releasing the second:
     /// so it is found by a search for the terminator alone, and the release
     /// characters are counted only where one is met.
-    fn unreleased_terminator(&self, bytes: &[u8], from: usize, release: u8) -> Option<usize> {
+    fn unreleased_terminator(self, bytes: &[u8], from: usize, release: u8) -> Option<usize> {
         // A release character that is the terminator too releases every one.
         if release == self.terminator {
             return None;
@@ -208,7 +208,7 @@ impl Delimiters {
     /// Whether the segment from `start`, which nothing ends, may be the
     /// last: not where the text ends on a release character, and only where
     /// a last segment may go without its terminator.
-    fn unterminated(&self, bytes: &[u8], start: usize) -> Result<(), Stop> {
+    fn unterminated(self, bytes: &[u8], start: usize) -> Result<(), Stop> {
         let releases = self
             .release
             .map_or(0, |release| released_before(&bytes[start..], release));
@@ -303,7 +303,7 @@ impl<'a> Iterator for Walk<'a> {
         self.at = end + 1;
         self.walked = true;
         Some(Ok(Segment {
-            tag: std::str::from_utf8(&segment[..tagged]).unwrap_or(""),
+            tag: str::from_utf8(&segment[..tagged]).unwrap_or(""),
             bytes: segment,
             offset: start,
         }))
@@ -341,7 +341,7 @@ impl Segment<'_> {
 /// Where the walk stops — no segment at all, a last segment without its
 /// terminator, a text ending on a release character — or a segment opens
 /// with no tag.
-pub fn segments<'a>(bytes: &'a [u8], delimiters: &Delimiters) -> Result<Vec<Segment<'a>>, Stop> {
+pub fn segments(bytes: &[u8], delimiters: Delimiters) -> Result<Vec<Segment<'_>>, Stop> {
     delimiters
         .walk(bytes)
         .map(|walked| {
@@ -375,6 +375,7 @@ pub fn first<'s, 'a>(segments: &'s [Segment<'a>], tag: &str) -> Option<&'s Segme
 mod tests {
     use super::*;
     use crate::ShapeError;
+    use std::assert_matches;
 
     const EDIFACT: Delimiters = Delimiters::new(b'\'', b'+', b':').with_release(b'?');
 
@@ -382,7 +383,7 @@ mod tests {
     fn an_interchange_is_walked_into_tagged_segments_with_whitespace_between_them_skipped() {
         let bytes =
             b"UNB+UNOA:1+S+R'\r\nUNH+1+ORDERS:D:96A:UN'\nFTX+AAA+++Bob?'s ?+ co'\n\nUNZ+1+1'\n";
-        let walked = segments(bytes, &EDIFACT).expect("well-formed");
+        let walked = segments(bytes, EDIFACT).expect("well-formed");
         let tags: Vec<&str> = walked.iter().map(|s| s.tag).collect();
         assert_eq!(tags, ["UNB", "UNH", "FTX", "UNZ"]);
         assert_eq!(walked[2].bytes, b"FTX+AAA+++Bob?'s ?+ co");
@@ -399,26 +400,26 @@ mod tests {
 
     #[test]
     fn a_walk_stops_where_a_segment_has_no_tag_or_no_terminator_or_there_is_none() {
-        let untagged = segments(b"UNB+1'+x'", &EDIFACT).expect_err("no tag");
+        let untagged = segments(b"UNB+1'+x'", EDIFACT).expect_err("no tag");
         assert_eq!(untagged, ("a segment without a tag", 6));
 
-        let cut = segments(b"UNB+1'UNH+1+ORDERS?'", &EDIFACT).expect_err("released end");
+        let cut = segments(b"UNB+1'UNH+1+ORDERS?'", EDIFACT).expect_err("released end");
         assert_eq!(cut, ("a segment without its terminator", 6));
 
-        let none = segments(b" \r\n", &EDIFACT).expect_err("nothing");
+        let none = segments(b" \r\n", EDIFACT).expect_err("nothing");
         assert_eq!(none, ("no segment at all", 0));
         assert_eq!(
             ShapeError::refused("edi-edifact", none).to_string(),
             "edi-edifact: no segment at all at byte 0"
         );
 
-        let released = segments(b"UNB+1'UNZ+1?", &EDIFACT).expect_err("ends released");
+        let released = segments(b"UNB+1'UNZ+1?", EDIFACT).expect_err("ends released");
         assert_eq!(released, ("the text ends on a release character", 11));
-        let paired = segments(b"UNB+1'UNZ+1??", &EDIFACT).expect_err("paired");
+        let paired = segments(b"UNB+1'UNZ+1??", EDIFACT).expect_err("paired");
         assert_eq!(paired, ("a segment without its terminator", 6));
         // A release character that is the terminator too releases every one.
         let both = Delimiters::new(b'\'', b'+', b':').with_release(b'\'');
-        let all = segments(b"UNB+1'UNZ'", &both).expect_err("all released");
+        let all = segments(b"UNB+1'UNZ'", both).expect_err("all released");
         assert_eq!(all.0, "the text ends on a release character");
     }
 
@@ -429,7 +430,7 @@ mod tests {
         assert_eq!(walk.next().map(|s| s.map(|s| s.tag)), Some(Ok("UNH")));
         let stopped = walk.next().expect("three").expect_err("no terminator");
         assert_eq!(stopped, ("a segment without its terminator", 12));
-        assert!(walk.next().is_none(), "a walk ends where it stops");
+        assert_matches!(walk.next(), None, "a walk ends where it stops");
 
         // An empty segment is yielded, its tag empty, for a syntax to judge.
         let x12 = Delimiters::new(b'~', b'*', b'>');
@@ -443,28 +444,28 @@ mod tests {
     #[test]
     fn a_terminator_that_is_a_line_break_is_honored_and_line_breaks_may_end_every_segment() {
         let hl7 = Delimiters::new(b'\r', b'|', b'^');
-        let walked = segments(b"MSH|^~\\&|A|B\r\nPID|1||X^Y\r\n", &hl7).expect("well-formed");
+        let walked = segments(b"MSH|^~\\&|A|B\r\nPID|1||X^Y\r\n", hl7).expect("well-formed");
         assert_eq!(walked.len(), 2);
-        assert_eq!(walked[0].element(0, &hl7), Some(&b"^~\\&"[..]));
-        assert_eq!(walked[1].component(2, 1, &hl7), Some(&b"Y"[..]));
+        assert_eq!(walked[0].element(0, hl7), Some(&b"^~\\&"[..]));
+        assert_eq!(walked[1].component(2, 1, hl7), Some(&b"Y"[..]));
 
         // X12's terminator, the last byte of its ISA, may be a line break.
         let x12 = Delimiters::new(b'\n', b'*', b'>');
-        let walked = segments(b"ST*850*1\nSE*2*1\n", &x12).expect("well-formed");
+        let walked = segments(b"ST*850*1\nSE*2*1\n", x12).expect("well-formed");
         assert_eq!(walked.len(), 2);
-        assert_eq!(walked[1].element(1, &x12), Some(&b"1"[..]));
+        assert_eq!(walked[1].element(1, x12), Some(&b"1"[..]));
 
         // Every line break, an empty line none, and the last segment open.
         let lines = hl7.ended_by_line_breaks();
         let mixed = b"MSH|^~\\&|A\r\n\nPID|1\nOBX|2";
-        let cut = segments(mixed, &lines).expect_err("closed");
+        let cut = segments(mixed, lines).expect_err("closed");
         assert_eq!(cut, ("a segment without its terminator", 19));
-        let walked = segments(mixed, &lines.open_at_the_end()).expect("open");
+        let walked = segments(mixed, lines.open_at_the_end()).expect("open");
         let tags: Vec<&str> = walked.iter().map(|s| s.tag).collect();
         assert_eq!(tags, ["MSH", "PID", "OBX"]);
         assert_eq!(walked[2].bytes, b"OBX|2");
         // Nothing but line breaks stands between two segments there.
-        let spaced = segments(b"MSH|^~\\&|A\r PID|1\r", &lines).expect_err("spaced");
+        let spaced = segments(b"MSH|^~\\&|A\r PID|1\r", lines).expect_err("spaced");
         assert_eq!(spaced, ("a segment without a tag", 11));
     }
 

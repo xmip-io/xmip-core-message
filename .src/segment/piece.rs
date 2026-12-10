@@ -11,6 +11,11 @@ use super::{Delimiters, Segment};
 impl<'a> Segment<'a> {
     /// Its components, one at a time, raw, the tag's own element first.
     #[must_use]
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the EDIFACT and X12 contracts, the capability owner's, pass a reference; \
+                  it goes by value with the public signatures, bottom-up"
+    )]
     pub const fn pieces(&self, delimiters: &Delimiters) -> Pieces<'a> {
         Pieces {
             bytes: self.bytes,
@@ -26,10 +31,10 @@ impl<'a> Segment<'a> {
     /// X12's ST01, HL7's MSH-2 (MSH-1 being the separator itself) — raw,
     /// its components unsplit.
     #[must_use]
-    pub fn element(&self, n: usize, delimiters: &Delimiters) -> Option<&'a [u8]> {
+    pub fn element(&self, n: usize, delimiters: Delimiters) -> Option<&'a [u8]> {
         let mut span: Option<Range<usize>> = None;
         for piece in self
-            .pieces(delimiters)
+            .pieces(&delimiters)
             .take_while(|piece| piece.element <= n + 1)
         {
             if piece.element == n + 1 {
@@ -43,8 +48,8 @@ impl<'a> Segment<'a> {
     /// Component `n` of element `element`, both counted from zero after the
     /// tag, raw.
     #[must_use]
-    pub fn component(&self, element: usize, n: usize, delimiters: &Delimiters) -> Option<&'a [u8]> {
-        self.pieces(delimiters)
+    pub fn component(&self, element: usize, n: usize, delimiters: Delimiters) -> Option<&'a [u8]> {
+        self.pieces(&delimiters)
             .take_while(|piece| piece.element <= element + 1)
             .find(|piece| piece.element == element + 1 && piece.component == n)
             .map(|piece| &self.bytes[piece.at])
@@ -121,31 +126,31 @@ mod tests {
 
     #[test]
     fn elements_and_components_are_counted_from_zero_after_the_tag_with_releases_in_place() {
-        let walked = segments(b"FTX+AAA+++Bob?'s ?+ co:x'", &EDIFACT).expect("well-formed");
+        let walked = segments(b"FTX+AAA+++Bob?'s ?+ co:x'", EDIFACT).expect("well-formed");
         let ftx = walked[0];
-        assert_eq!(ftx.element(3, &EDIFACT), Some(&b"Bob?'s ?+ co:x"[..]));
-        assert_eq!(ftx.element(1, &EDIFACT), Some(&b""[..]));
-        assert_eq!(ftx.component(3, 0, &EDIFACT), Some(&b"Bob?'s ?+ co"[..]));
-        assert_eq!(ftx.component(3, 1, &EDIFACT), Some(&b"x"[..]));
-        assert_eq!(ftx.component(3, 2, &EDIFACT), None);
-        assert_eq!(ftx.element(4, &EDIFACT), None);
+        assert_eq!(ftx.element(3, EDIFACT), Some(&b"Bob?'s ?+ co:x"[..]));
+        assert_eq!(ftx.element(1, EDIFACT), Some(&b""[..]));
+        assert_eq!(ftx.component(3, 0, EDIFACT), Some(&b"Bob?'s ?+ co"[..]));
+        assert_eq!(ftx.component(3, 1, EDIFACT), Some(&b"x"[..]));
+        assert_eq!(ftx.component(3, 2, EDIFACT), None);
+        assert_eq!(ftx.element(4, EDIFACT), None);
         assert_eq!(EDIFACT.unreleased(b"Bob?'s ?+ co ??"), b"Bob's + co ?");
 
         let tradacoms = Delimiters::new(b'\'', b'+', b':')
             .with_tag(b'=')
             .with_release(b'?');
-        let walked = segments(b"MHD=1+ORDHDR:9'MTR=6'", &tradacoms).expect("well-formed");
-        assert_eq!(walked[0].component(1, 0, &tradacoms), Some(&b"ORDHDR"[..]));
-        assert_eq!(walked[1].element(0, &tradacoms), Some(&b"6"[..]));
-        assert_eq!(walked[1].element(1, &tradacoms), None);
+        let walked = segments(b"MHD=1+ORDHDR:9'MTR=6'", tradacoms).expect("well-formed");
+        assert_eq!(walked[0].component(1, 0, tradacoms), Some(&b"ORDHDR"[..]));
+        assert_eq!(walked[1].element(0, tradacoms), Some(&b"6"[..]));
+        assert_eq!(walked[1].element(1, tradacoms), None);
 
-        let bare = segments(b"UNZ'", &EDIFACT).expect("well-formed");
-        assert_eq!(bare[0].element(0, &EDIFACT), None);
+        let bare = segments(b"UNZ'", EDIFACT).expect("well-formed");
+        assert_eq!(bare[0].element(0, EDIFACT), None);
     }
 
     #[test]
     fn a_segment_is_cut_into_its_pieces_only_when_asked_releases_kept_and_marked() {
-        let walked = segments(b"FTX+a?+b+c:d+'", &EDIFACT).expect("well-formed");
+        let walked = segments(b"FTX+a?+b+c:d+'", EDIFACT).expect("well-formed");
         let pieces: Vec<(usize, usize, &[u8], bool)> = walked[0]
             .pieces(&EDIFACT)
             .map(|piece| {
@@ -165,7 +170,7 @@ mod tests {
         );
         // The tag's own element: its first component is the tag, released
         // characters read through.
-        let walked = segments(b"U?NB+1'", &EDIFACT).expect("well-formed");
+        let walked = segments(b"U?NB+1'", EDIFACT).expect("well-formed");
         let head = walked[0].pieces(&EDIFACT).next().expect("a tag");
         assert_eq!(EDIFACT.unreleased(&walked[0].bytes[head.at]), b"UNB");
         assert!(head.released);

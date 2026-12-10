@@ -30,7 +30,7 @@ impl Delimited {
     /// closed, so a quote inside a field cut a later quoted field in two,
     /// and a walk refused a record the whole walk took.
     #[must_use]
-    pub fn complete(&self, bytes: &[u8]) -> usize {
+    pub fn complete(self, bytes: &[u8]) -> usize {
         let (mut quoted, mut starts, mut whole, mut at) = (false, true, 0, 0);
         while let Some(byte) = bytes.get(at).copied() {
             if quoted && byte == self.quote {
@@ -58,7 +58,7 @@ impl Delimited {
     /// # Errors
     /// The reader failed, a record cannot be cut, or `each` refused one.
     pub fn read_records<E>(
-        &self,
+        self,
         input: &mut dyn Read,
         piece: usize,
         mut each: impl FnMut(&[u8], &Record) -> Result<(), E>,
@@ -100,7 +100,7 @@ impl Delimited {
     /// Append one record of `fields` to `out`, ended by CR LF (RFC 4180),
     /// each field quoted where it carries the separator, the quote or a
     /// line break, its quotes doubled.
-    pub fn write_record<'a>(&self, fields: impl IntoIterator<Item = &'a [u8]>, out: &mut Vec<u8>) {
+    pub fn write_record<'a>(self, fields: impl IntoIterator<Item = &'a [u8]>, out: &mut Vec<u8>) {
         for (index, field) in fields.into_iter().enumerate() {
             if index > 0 {
                 out.push(self.separator);
@@ -157,7 +157,7 @@ mod tests {
                     fields.push(record.fields.len());
                     Ok(())
                 });
-            assert!(walked.is_ok(), "{piece}: {walked:?}");
+            assert_matches!(walked, Ok(()), "{piece}");
             let counts: Vec<usize> = whole.iter().map(Vec::len).collect();
             assert_eq!(fields, counts, "{piece}");
         }
@@ -174,7 +174,7 @@ mod tests {
                 seen.push((record.number, String::from_utf8_lossy_owned(note)));
                 Ok(())
             });
-        assert!(walked.is_ok(), "{walked:?}");
+        assert_matches!(walked, Ok(()));
         assert_eq!(
             seen,
             [
@@ -206,7 +206,6 @@ mod tests {
             &mut out,
         );
         assert_eq!(out, b"plain;\"a;b\";\"say \"\"hi\"\"\";\"two\nlines\"\r\n");
-        let read: Vec<_> = csv.records(&out).collect();
-        assert_eq!(read.len(), 1);
+        assert_eq!(csv.records(&out).count(), 1);
     }
 }
