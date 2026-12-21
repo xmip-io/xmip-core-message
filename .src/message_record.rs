@@ -159,8 +159,10 @@ impl Message {
         mut content: impl FnMut(StreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
     ) -> Result<Self, CodecError> {
         let recorded: Recorded<'_> = from_numbered(bytes, FORM, "a Message record")?;
-        let sections = recorded
-            .sections
+        let Sections::Decoded(decoded) = recorded.sections else {
+            return Err(CodecError::new("expected decoded Message Sections"));
+        };
+        let sections = decoded
             .into_iter()
             .map(|section| {
                 let (length, kept) = content(section.stream)?;
@@ -195,8 +197,14 @@ struct Recorded<'a> {
     generation: u32,
     created_by: MessageCreationSource,
     treatment: MessageTreatment,
-    sections: Vec<RecordedSection<'a>>,
+    sections: Sections<'a>,
     context: Arc<MessageContext>,
+}
+
+/// Writing borrows the ordered slice. Only decoding owns a list of descriptors.
+enum Sections<'a> {
+    Borrowed(&'a [MessageSection]),
+    Decoded(Vec<RecordedSection<'a>>),
 }
 
 /// A Section as its Message's record holds it: its Stream by identifier.
@@ -216,17 +224,7 @@ impl<'a> Recorded<'a> {
             generation: message.generation,
             created_by: message.created_by,
             treatment: message.treatment,
-            sections: message
-                .sections
-                .iter()
-                .map(|section| RecordedSection {
-                    section_id: section.section_id,
-                    name: section.name.as_deref().map(Cow::Borrowed),
-                    stream: section.stream.id(),
-                    media_type: section.stream.media_type().map(Cow::Borrowed),
-                    contract: section.contract.as_deref().map(Cow::Borrowed),
-                })
-                .collect(),
+            sections: Sections::Borrowed(&message.sections),
             context: Arc::clone(&message.context),
         }
     }
@@ -243,7 +241,19 @@ impl Form for Recorded<'_> {
             .byte(place(&PRIORITIES, &self.treatment.priority))
             .byte(place(&PROFILES, &self.treatment.execution_profile))
             .byte(place(&DURABILITIES, &self.treatment.durability));
-        many(out, &self.sections, |out, section| section.write(out));
+        match &self.sections {
+            Sections::Borrowed(sections) => many(out, sections, |out, section| {
+                RecordedSection {
+                    section_id: section.section_id,
+                    name: section.name.as_deref().map(Cow::Borrowed),
+                    stream: section.stream.id(),
+                    media_type: section.stream.media_type().map(Cow::Borrowed),
+                    contract: section.contract.as_deref().map(Cow::Borrowed),
+                }
+                .write(out);
+            }),
+            Sections::Decoded(sections) => many(out, sections, |out, section| section.write(out)),
+        }
         let context: Vec<(&str, &ScalarValue)> = self.context.iter().collect();
         many(out, &context, |out, (name, value)| {
             text(out, name);
@@ -263,7 +273,7 @@ impl Form for Recorded<'_> {
             execution_profile: placed(&PROFILES, cursor.byte()?, "execution profile")?,
             durability: placed(&DURABILITIES, cursor.byte()?, "Message durability")?,
         };
-        let sections = read_many(cursor, RecordedSection::read)?;
+        let sections = Sections::Decoded(read_many(cursor, RecordedSection::read)?);
         let context = read_many(cursor, |c| Ok((read_text(c)?, read_scalar(c)?)))?
             .into_iter()
             .fold(MessageContext::new(), |context, (name, value)| {
@@ -442,6 +452,29 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[test]
+    fn a_large_borrowed_batch_matches_the_owned_encoding() {
+        let template = received().sections()[0].clone();
+        let sections: Vec<MessageSection> = (1..=4096)
+            .map(|id| MessageSection {
+                section_id: SectionId::new(id),
+                name: Some(format!("record {id}")),
+                ..template.clone()
+            })
+            .collect();
+        let message = received().transformed(
+            MessageId::new(700),
+            sections,
+            context(),
+            MessageCreationSource::Batch,
+        );
+        let bytes = message.record();
+        let decoded: Recorded<'_> = from_numbered(&bytes, FORM, "a Message record").expect("read");
+        let mut owned = Vec::new();
+        numbered(&mut owned, FORM, &decoded);
+        assert_eq!(owned, bytes);
     }
 
     #[test]
