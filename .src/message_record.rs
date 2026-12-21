@@ -206,7 +206,11 @@ impl Message {
             generation: recorded.generation,
             created_by: recorded.created_by,
             treatment: recorded.treatment,
-            sections: Arc::from(sections),
+            sections: if recorded.created_by == MessageCreationSource::Batch {
+                crate::Sections::Batch(Arc::new(sections))
+            } else {
+                crate::Sections::Shared(Arc::from(sections))
+            },
             context: Arc::new(fields),
         })
     }

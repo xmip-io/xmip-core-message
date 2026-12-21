@@ -140,6 +140,33 @@ pub struct MessageSection {
     pub contract: Option<String>,
 }
 
+/// Keep already shared slices as they are. A large assembled Batch can
+/// share its existing allocation without copying it into a new Arc slice.
+#[derive(Clone, Debug)]
+enum Sections {
+    Shared(Arc<[MessageSection]>),
+    #[expect(
+        clippy::rc_buffer,
+        reason = "an Arc slice would allocate and copy the entire assembled Batch"
+    )]
+    Batch(Arc<Vec<MessageSection>>),
+}
+
+impl Sections {
+    fn as_slice(&self) -> &[MessageSection] {
+        match self {
+            Self::Shared(sections) => sections,
+            Self::Batch(sections) => sections,
+        }
+    }
+}
+
+impl PartialEq for Sections {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     id: MessageId,
@@ -147,7 +174,7 @@ pub struct Message {
     generation: u32,
     created_by: MessageCreationSource,
     treatment: MessageTreatment,
-    sections: Arc<[MessageSection]>,
+    sections: Sections,
     context: Arc<MessageContext>,
 }
 
@@ -165,7 +192,7 @@ impl Message {
             generation: 0,
             created_by: MessageCreationSource::Receive,
             treatment,
-            sections: sections.into(),
+            sections: Sections::Shared(sections.into()),
             context: Arc::new(context),
         }
     }
@@ -203,7 +230,7 @@ impl Message {
 
     #[must_use]
     pub fn sections(&self) -> &[MessageSection] {
-        &self.sections
+        self.sections.as_slice()
     }
 
     /// Its size: the bytes of every Section's Stream, read from nothing —
@@ -211,7 +238,7 @@ impl Message {
     /// ceiling to know a large Message (open problem 256).
     #[must_use]
     pub fn length(&self) -> u64 {
-        self.sections
+        self.sections()
             .iter()
             .map(|section| section.stream.length())
             .sum()
@@ -243,8 +270,23 @@ impl Message {
             generation: self.generation + 1,
             created_by,
             treatment: self.treatment,
-            sections: sections.into(),
+            sections: Sections::Shared(sections.into()),
             context: Arc::new(context),
+        }
+    }
+
+    /// Take the ordered Sections assembled by Combine. The first member
+    /// provides the lineage, treatment and immutable Context.
+    #[must_use]
+    pub fn batched(&self, message_id: MessageId, sections: Vec<MessageSection>) -> Self {
+        Self {
+            id: message_id,
+            previous_message_id: Some(self.id),
+            generation: self.generation + 1,
+            created_by: MessageCreationSource::Batch,
+            treatment: self.treatment,
+            sections: Sections::Batch(Arc::new(sections)),
+            context: Arc::clone(&self.context),
         }
     }
 
@@ -260,7 +302,7 @@ impl Message {
             generation: self.generation + 1,
             created_by: MessageCreationSource::Assignment,
             treatment: self.treatment,
-            sections: Arc::clone(&self.sections),
+            sections: self.sections.clone(),
             context: Arc::new(context),
         }
     }
@@ -313,6 +355,27 @@ mod tests {
             MessageContext::new(),
             MessageTreatment::default(),
         )
+    }
+
+    #[test]
+    fn combine_keeps_the_assembled_allocation_and_the_first_context() {
+        let first = received();
+        let sections = vec![section(10, b"one"), section(11, b"two")];
+        let id = MessageId::new(2);
+        let expected = first.transformed(
+            id,
+            sections.clone(),
+            first.context().clone(),
+            MessageCreationSource::Batch,
+        );
+        let address = sections.as_ptr();
+        let batch = first.batched(id, sections);
+        assert_eq!(batch.sections().as_ptr(), address);
+        assert!(Arc::ptr_eq(&batch.context, &first.context));
+        assert_eq!(batch, expected);
+        assert_eq!(batch.record(), expected.record());
+        let next = batch.assigned(MessageId::new(3), MessageContext::new());
+        assert_eq!(next.sections().as_ptr(), address);
     }
 
     #[test]
