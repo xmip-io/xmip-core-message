@@ -26,22 +26,19 @@
 //! IEEE 754 bits, text and bytes counted.
 //!
 //! One form, here, with the type it writes: Xmip Storage keeps the body as
-//! it is given, byte for byte, and nothing else writes a Message's. What
-//! the bytes hold is [`Recorded`], a [`Form`] (`xmip-core-library-codec`'s
-//! one binary form): the Message with each Stream named, not kept, because
-//! only the reader knows where a Stream is kept. [`Message::record`] puts
-//! the form's number before it (`codec::form::numbered`), and
-//! [`Message::from_record`] keeps each Stream where its caller says.
+//! it is given, byte for byte, and nothing else writes a Message's.
+//! The numbered header uses [`Form`]. Ordered Sections and Context fields
+//! follow it. Validate the entire record before asking the Ledger for a
+//! Stream, then bind Sections in order from the original bytes.
 
 use codec::CodecError;
 use codec::cursor::Cursor;
 use codec::field::{
-    counted, many, optional, place, placed, read_counted, read_many, read_optional, read_text, text,
+    counted, many, optional, place, placed, read_counted, read_optional, read_text, text,
 };
-use codec::form::{Form, from_numbered, numbered};
+use codec::form::{Form, numbered, opened};
 use codec::writer::ByteWriter;
 use context::MessageContext;
-use std::borrow::Cow;
 use std::sync::Arc;
 use stream::{Content, Stream};
 use xcore::{MessageId, ScalarValue, SectionId, StreamId};
@@ -136,8 +133,21 @@ impl Message {
     /// its Stream's identifier.
     #[must_use]
     pub fn record(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(128 + 48 * self.context.iter().count());
-        numbered(&mut out, FORM, &Recorded::of(self));
+        let fields = self.context.iter().count();
+        let mut out = Vec::with_capacity(128 + 48 * fields);
+        numbered(&mut out, FORM, &Header::of(self));
+        many(&mut out, self.sections(), |out, section| {
+            out.u128_be(section.section_id.value());
+            optional(out, section.name.as_deref(), text);
+            out.u128_be(section.stream.id().value());
+            optional(out, section.stream.media_type(), text);
+            optional(out, section.contract.as_deref(), text);
+        });
+        out.varint(fields as u64);
+        for (name, value) in self.context.iter() {
+            text(&mut out, name);
+            scalar(&mut out, value);
+        }
         out
     }
 
@@ -158,23 +168,38 @@ impl Message {
         bytes: &[u8],
         mut content: impl FnMut(StreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
     ) -> Result<Self, CodecError> {
-        let recorded: Recorded<'_> = from_numbered(bytes, FORM, "a Message record")?;
-        let Sections::Decoded(decoded) = recorded.sections else {
-            return Err(CodecError::new("expected decoded Message Sections"));
-        };
-        let sections = decoded
-            .into_iter()
-            .map(|section| {
-                let (length, kept) = content(section.stream)?;
-                let media_type = section.media_type.map(Cow::into_owned);
-                Ok(MessageSection {
-                    section_id: section.section_id,
-                    name: section.name.map(Cow::into_owned),
-                    stream: Stream::kept(section.stream, length, media_type, kept),
-                    contract: section.contract.map(Cow::into_owned),
-                })
-            })
-            .collect::<Result<Vec<_>, CodecError>>()?;
+        let mut cursor = Cursor::new(bytes);
+        opened(&mut cursor, FORM, "a Message record")?;
+        let recorded = Header::read(&mut cursor)?;
+        let count = usize::try_from(cursor.varint()?)
+            .map_err(|_size| CodecError::new("too many Message Sections"))?;
+        // Keep the common single Section on the stack. For a Batch, save
+        // a cursor into the input and validate the rest without allocating.
+        let first = (count != 0)
+            .then(|| RecordedSection::read(&mut cursor))
+            .transpose()?;
+        let mut tail = cursor.clone();
+        for _ in 1..count {
+            RecordedSection::read(&mut cursor)?;
+        }
+        let mut fields = MessageContext::new();
+        for _ in 0..cursor.varint()? {
+            fields = fields.with_value(read_text(&mut cursor)?, read_scalar(&mut cursor)?);
+        }
+        if !cursor.is_empty() {
+            return Err(CodecError::new(format!(
+                "{} bytes left after the value",
+                cursor.remaining().len()
+            )));
+        }
+
+        let mut sections = Vec::with_capacity(count);
+        if let Some(first) = first {
+            sections.push(first.bind(&mut content)?);
+            for _ in 1..count {
+                sections.push(RecordedSection::read(&mut tail)?.bind(&mut content)?);
+            }
+        }
         Ok(Self {
             id: recorded.message_id,
             previous_message_id: recorded.previous_message_id,
@@ -182,55 +207,33 @@ impl Message {
             created_by: recorded.created_by,
             treatment: recorded.treatment,
             sections: Arc::from(sections),
-            context: recorded.context,
+            context: Arc::new(fields),
         })
     }
 }
 
-/// A Message as its record holds it: everything but its Sections' content,
-/// each Section's Stream named by its identifier and its media type. It
-/// borrows from the Message it is written from; one read is owned until
-/// [`Message::from_record`] keeps each Stream where its caller says.
-struct Recorded<'a> {
+/// The fields before the ordered Sections.
+struct Header {
     message_id: MessageId,
     previous_message_id: Option<MessageId>,
     generation: u32,
     created_by: MessageCreationSource,
     treatment: MessageTreatment,
-    sections: Sections<'a>,
-    context: Arc<MessageContext>,
 }
 
-/// Writing borrows the ordered slice. Only decoding owns a list of descriptors.
-enum Sections<'a> {
-    Borrowed(&'a [MessageSection]),
-    Decoded(Vec<RecordedSection<'a>>),
-}
-
-/// A Section as its Message's record holds it: its Stream by identifier.
-struct RecordedSection<'a> {
-    section_id: SectionId,
-    name: Option<Cow<'a, str>>,
-    stream: StreamId,
-    media_type: Option<Cow<'a, str>>,
-    contract: Option<Cow<'a, str>>,
-}
-
-impl<'a> Recorded<'a> {
-    fn of(message: &'a Message) -> Self {
+impl Header {
+    fn of(message: &Message) -> Self {
         Self {
             message_id: message.id,
             previous_message_id: message.previous_message_id,
             generation: message.generation,
             created_by: message.created_by,
             treatment: message.treatment,
-            sections: Sections::Borrowed(&message.sections),
-            context: Arc::clone(&message.context),
         }
     }
 }
 
-impl Form for Recorded<'_> {
+impl Form for Header {
     fn write(&self, out: &mut Vec<u8>) {
         out.u128_be(self.message_id.value());
         optional(out, self.previous_message_id, |out, id| {
@@ -241,24 +244,6 @@ impl Form for Recorded<'_> {
             .byte(place(&PRIORITIES, &self.treatment.priority))
             .byte(place(&PROFILES, &self.treatment.execution_profile))
             .byte(place(&DURABILITIES, &self.treatment.durability));
-        match &self.sections {
-            Sections::Borrowed(sections) => many(out, sections, |out, section| {
-                RecordedSection {
-                    section_id: section.section_id,
-                    name: section.name.as_deref().map(Cow::Borrowed),
-                    stream: section.stream.id(),
-                    media_type: section.stream.media_type().map(Cow::Borrowed),
-                    contract: section.contract.as_deref().map(Cow::Borrowed),
-                }
-                .write(out);
-            }),
-            Sections::Decoded(sections) => many(out, sections, |out, section| section.write(out)),
-        }
-        let context: Vec<(&str, &ScalarValue)> = self.context.iter().collect();
-        many(out, &context, |out, (name, value)| {
-            text(out, name);
-            scalar(out, value);
-        });
     }
 
     fn read(cursor: &mut Cursor<'_>) -> codec::Result<Self> {
@@ -273,40 +258,57 @@ impl Form for Recorded<'_> {
             execution_profile: placed(&PROFILES, cursor.byte()?, "execution profile")?,
             durability: placed(&DURABILITIES, cursor.byte()?, "Message durability")?,
         };
-        let sections = Sections::Decoded(read_many(cursor, RecordedSection::read)?);
-        let context = read_many(cursor, |c| Ok((read_text(c)?, read_scalar(c)?)))?
-            .into_iter()
-            .fold(MessageContext::new(), |context, (name, value)| {
-                context.with_value(name, value)
-            });
         Ok(Self {
             message_id,
             previous_message_id,
             generation,
             created_by,
             treatment,
-            sections,
-            context: Arc::new(context),
         })
     }
 }
 
-impl Form for RecordedSection<'_> {
-    fn write(&self, out: &mut Vec<u8>) {
-        out.u128_be(self.section_id.value());
-        optional(out, self.name.as_deref(), text);
-        out.u128_be(self.stream.value());
-        optional(out, self.media_type.as_deref(), text);
-        optional(out, self.contract.as_deref(), text);
-    }
+/// A single borrowed descriptor. Its text becomes owned only when
+/// resolving that Section's Stream.
+struct RecordedSection<'a> {
+    section_id: SectionId,
+    name: Option<&'a str>,
+    stream: StreamId,
+    media_type: Option<&'a str>,
+    contract: Option<&'a str>,
+}
 
-    fn read(cursor: &mut Cursor<'_>) -> codec::Result<Self> {
+fn borrowed_text<'a>(cursor: &mut Cursor<'a>) -> codec::Result<&'a str> {
+    std::str::from_utf8(read_counted(cursor)?)
+        .map_err(|_utf8| CodecError::new("text that is not UTF-8"))
+}
+
+impl<'a> RecordedSection<'a> {
+    fn read(cursor: &mut Cursor<'a>) -> codec::Result<Self> {
         Ok(Self {
             section_id: SectionId::new(cursor.u128_be()?),
-            name: read_optional(cursor, read_text)?.map(Cow::Owned),
+            name: read_optional(cursor, borrowed_text)?,
             stream: StreamId::new(cursor.u128_be()?),
-            media_type: read_optional(cursor, read_text)?.map(Cow::Owned),
-            contract: read_optional(cursor, read_text)?.map(Cow::Owned),
+            media_type: read_optional(cursor, borrowed_text)?,
+            contract: read_optional(cursor, borrowed_text)?,
+        })
+    }
+
+    fn bind(
+        self,
+        content: &mut impl FnMut(StreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
+    ) -> codec::Result<MessageSection> {
+        let (length, kept) = content(self.stream)?;
+        Ok(MessageSection {
+            section_id: self.section_id,
+            name: self.name.map(str::to_owned),
+            stream: Stream::kept(
+                self.stream,
+                length,
+                self.media_type.map(str::to_owned),
+                kept,
+            ),
+            contract: self.contract.map(str::to_owned),
         })
     }
 }
@@ -455,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn a_large_borrowed_batch_matches_the_owned_encoding() {
+    fn a_large_batch_binds_each_section_in_order_and_keeps_its_encoding() {
         let template = received().sections()[0].clone();
         let sections: Vec<MessageSection> = (1..=4096)
             .map(|id| MessageSection {
@@ -471,13 +473,53 @@ mod tests {
             MessageCreationSource::Batch,
         );
         let bytes = message.record();
-        let decoded: Recorded<'_> = from_numbered(&bytes, FORM, "a Message record").expect("read");
-        let mut owned = Vec::new();
-        numbered(&mut owned, FORM, &decoded);
-        assert_eq!(owned, bytes);
+        let mut lookups = 0;
+        let decoded = Message::from_record(&bytes, |stream| {
+            lookups += 1;
+            ledger(stream)
+        })
+        .expect("read");
+        assert_eq!(lookups, 4096);
+        assert_eq!(decoded.record(), bytes);
+        assert_eq!(decoded, message);
     }
 
     #[test]
+    fn a_bad_tail_never_reaches_the_ledger_and_a_missing_stream_stops_the_walk() {
+        let sections: Vec<_> = (1..=4)
+            .map(|id| MessageSection {
+                section_id: SectionId::new(id),
+                name: None,
+                stream: Stream::new(StreamId::new(id), vec![], None),
+                contract: None,
+            })
+            .collect();
+        let bytes = received()
+            .transformed(
+                MessageId::new(700),
+                sections,
+                context(),
+                MessageCreationSource::Batch,
+            )
+            .record();
+        let mut lookups = Vec::new();
+        let mut resolve = |stream| {
+            lookups.push(stream);
+            if stream == StreamId::new(3) {
+                return Err(CodecError::new("missing"));
+            }
+            ledger(StreamId::new(3))
+        };
+        assert!(Message::from_record(&bytes[..bytes.len() - 1], &mut resolve).is_err());
+        assert!(Message::from_record(&bytes, resolve).is_err());
+        assert_eq!(
+            lookups,
+            vec![StreamId::new(1), StreamId::new(2), StreamId::new(3)]
+        );
+    }
+
+    #[test]
+
     fn the_record_keeps_the_stream_by_its_identifier_not_its_bytes() {
         let section = MessageSection {
             stream: Stream::new(StreamId::new(3), vec![b'x'; 100_000], None),
