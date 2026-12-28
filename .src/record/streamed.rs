@@ -21,36 +21,68 @@ pub enum Walked<E> {
     Refused(E),
 }
 
-impl Delimited {
-    /// How much of `bytes` ends on a whole record: up to and with the last
-    /// line break outside quotes, nothing where there is none. A quote is
-    /// read as the walk reads it ([`Delimited::records`]): it opens a field
-    /// only where the field starts, a doubled one inside is content, and
-    /// anywhere else it is content. Until 2026-12-02 every quote opened or
-    /// closed, so a quote inside a field cut a later quoted field in two,
-    /// and a walk refused a record the whole walk took.
-    #[must_use]
-    pub fn complete(self, bytes: &[u8]) -> usize {
-        let (mut quoted, mut starts, mut whole, mut at) = (false, true, 0, 0);
-        while let Some(byte) = bytes.get(at).copied() {
-            if quoted && byte == self.quote {
-                match bytes.get(at + 1) {
-                    Some(next) if *next == self.quote => at += 1,
-                    Some(_) => quoted = false,
-                    // Whether it closes or is doubled, the next piece says.
-                    None => return whole,
-                }
-            } else if !quoted && byte == self.quote && starts {
-                quoted = true;
-            } else if !quoted && byte == b'\n' {
-                whole = at + 1;
-            }
-            starts = !quoted && (byte == self.separator || byte == b'\n');
-            at += 1;
+/// The look for where the bytes held end on a whole record: how far it has
+/// come and what it stands in there. It goes on from there as bytes are
+/// added, so each is looked at once however long a record is — a quote
+/// never closed, a file whose lines end in CR alone.
+struct Look {
+    /// The byte looked at next.
+    at: usize,
+    /// It stands inside quotes.
+    quoted: bool,
+    /// It stands where a field starts.
+    starts: bool,
+    /// Up to and with the last line break outside quotes, nothing where
+    /// there is none.
+    whole: usize,
+}
+
+impl Look {
+    /// At the first byte, where a record starts.
+    const fn new() -> Self {
+        Self {
+            at: 0,
+            quoted: false,
+            starts: true,
+            whole: 0,
         }
-        whole
     }
 
+    /// How much of `bytes`, what was looked through before and what has
+    /// been added, ends on a whole record. A quote is read as the walk reads
+    /// it ([`Delimited::records`]): it opens a field only where the field
+    /// starts, a doubled one inside is content, and anywhere else it is
+    /// content. Until 2026-12-02 every quote opened or closed, so a quote
+    /// inside a field cut a later quoted field in two, and a walk refused a
+    /// record the whole walk took.
+    fn on(&mut self, cut: Delimited, bytes: &[u8]) -> usize {
+        while let Some(byte) = bytes.get(self.at).copied() {
+            if self.quoted && byte == cut.quote {
+                match bytes.get(self.at + 1) {
+                    Some(next) if *next == cut.quote => self.at += 1,
+                    Some(_) => self.quoted = false,
+                    // Whether it closes or is doubled, the next piece says.
+                    None => break,
+                }
+            } else if !self.quoted && byte == cut.quote && self.starts {
+                self.quoted = true;
+            } else if !self.quoted && byte == b'\n' {
+                self.whole = self.at + 1;
+            }
+            self.starts = !self.quoted && (byte == cut.separator || byte == b'\n');
+            self.at += 1;
+        }
+        self.whole
+    }
+
+    /// The whole records are taken from the front of the bytes held.
+    const fn taken(&mut self) {
+        self.at -= self.whole;
+        self.whole = 0;
+    }
+}
+
+impl Delimited {
     /// Walk the records read from `input`, `piece` bytes at a time, handing
     /// each to `each` with the bytes its ranges index; a record is numbered
     /// in the order of the whole Stream.
@@ -66,6 +98,7 @@ impl Delimited {
         let mut buffer: Vec<u8> = Vec::with_capacity(piece);
         let mut offset = 0u64;
         let mut numbered = 0;
+        let mut look = Look::new();
         let wanted = u64::try_from(piece).unwrap_or(u64::MAX);
         loop {
             // A whole piece read before the records are cut, however little
@@ -79,7 +112,7 @@ impl Delimited {
             let whole = if last {
                 buffer.len()
             } else {
-                self.complete(&buffer)
+                look.on(self, &buffer)
             };
             let before = numbered;
             for record in self.records(&buffer[..whole]) {
@@ -94,6 +127,7 @@ impl Delimited {
             if last {
                 return Ok(());
             }
+            look.taken();
         }
     }
 
@@ -132,14 +166,28 @@ mod tests {
 
     #[test]
     fn a_piece_ends_on_the_last_line_break_outside_quotes() {
-        let csv = Delimited::default();
-        assert_eq!(csv.complete(b"a,b\nc,\"d\ne"), 4);
-        assert_eq!(csv.complete(b"a,\"\"\"x\"\n"), 8);
-        assert_eq!(csv.complete(b"no break"), 0);
+        let complete = |bytes: &[u8]| Look::new().on(Delimited::default(), bytes);
+        assert_eq!(complete(b"a,b\nc,\"d\ne"), 4);
+        assert_eq!(complete(b"a,\"\"\"x\"\n"), 8);
+        assert_eq!(complete(b"no break"), 0);
         // A quote inside a field is content, and opens nothing.
-        assert_eq!(csv.complete(b"x\"y\n\"a\nb\",c\nd"), 12);
+        assert_eq!(complete(b"x\"y\n\"a\nb\",c\nd"), 12);
         // A quote at a piece's end may close or be doubled: not cut there.
-        assert_eq!(csv.complete(b"a\n\"b\nc\""), 2);
+        assert_eq!(complete(b"a\n\"b\nc\""), 2);
+    }
+
+    #[test]
+    fn a_record_that_never_ends_is_looked_through_once_however_many_pieces_it_comes_in() {
+        let csv = Delimited::default();
+        // A byte a piece: looked through from the start each time, either
+        // would take some 10^11 steps.
+        let mut unclosed = vec![b'x'; 400_000];
+        unclosed[0] = b'"';
+        let walked = csv.read_records(&mut &unclosed[..], 1, |_, _| Ok::<(), ()>(()));
+        assert_matches!(walked, Err(Walked::Stopped(..)), "{walked:?}");
+        let returns = b"a,b\r".repeat(100_000);
+        let walked = csv.read_records(&mut &returns[..], 1, |_, _| Ok::<(), ()>(()));
+        assert_matches!(walked, Ok(()));
     }
 
     #[test]
