@@ -2,11 +2,10 @@
 
 //! The Message: a processing unit over immutable content.
 //!
-//! **The Stream is immutable. The Message is not.** Context, promoted
-//! properties and execution history accumulate here as the Message is handled.
-//! What never changes is the content it refers to. Content changes only through
-//! Assignment or Transformation, and those create a new Stream and a new
-//! generation rather than editing anything.
+//! **The Message is immutable, as its Stream is** (the owner, 2026-12-29). It is
+//! made with its context. An Assignment makes the next Message, with other
+//! context over the same Streams, and a Transformation the next one with a new
+//! Stream; neither edits anything.
 //!
 //! Merged with the platform repository's `src/journey_model.rs` on 2026-08-26.
 //! Sections and Context came from here; generation, creation source and
