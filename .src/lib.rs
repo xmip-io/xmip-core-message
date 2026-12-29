@@ -182,7 +182,7 @@ impl Message {
     pub fn received(
         message_id: MessageId,
         sections: impl Into<Arc<[MessageSection]>>,
-        context: MessageContext,
+        context: impl Into<Arc<MessageContext>>,
         treatment: MessageTreatment,
     ) -> Self {
         Self {
@@ -192,7 +192,7 @@ impl Message {
             created_by: MessageCreationSource::Receive,
             treatment,
             sections: Sections::Shared(sections.into()),
-            context: Arc::new(context),
+            context: context.into(),
         }
     }
 
@@ -248,6 +248,13 @@ impl Message {
         &self.context
     }
 
+    /// Its Context, for a next Message that has the same one: referred to,
+    /// never copied.
+    #[must_use]
+    pub fn shared_context(&self) -> Arc<MessageContext> {
+        Arc::clone(&self.context)
+    }
+
     /// New content: a Transformation. Preparation makes no Message: it works on
     /// a Stream's bytes, before a Message exists on receive and after it is
     /// serialized on send (the owner, 2026-10-22: *A transformation is not a
@@ -260,7 +267,7 @@ impl Message {
         &self,
         message_id: MessageId,
         sections: impl Into<Arc<[MessageSection]>>,
-        context: MessageContext,
+        context: impl Into<Arc<MessageContext>>,
         created_by: MessageCreationSource,
     ) -> Self {
         Self {
@@ -270,7 +277,7 @@ impl Message {
             created_by,
             treatment: self.treatment,
             sections: Sections::Shared(sections.into()),
-            context: Arc::new(context),
+            context: context.into(),
         }
     }
 
@@ -294,7 +301,7 @@ impl Message {
     /// The Sections are shared with the previous generation rather than copied,
     /// which is the payoff for the Stream being immutable.
     #[must_use]
-    pub fn assigned(&self, message_id: MessageId, context: MessageContext) -> Self {
+    pub fn assigned(&self, message_id: MessageId, context: impl Into<Arc<MessageContext>>) -> Self {
         Self {
             id: message_id,
             previous_message_id: Some(self.id),
@@ -302,7 +309,7 @@ impl Message {
             created_by: MessageCreationSource::Assignment,
             treatment: self.treatment,
             sections: self.sections.clone(),
-            context: Arc::new(context),
+            context: context.into(),
         }
     }
 
@@ -315,7 +322,7 @@ impl Message {
         &self,
         message_id: MessageId,
         sections: impl Into<Arc<[MessageSection]>>,
-        context: MessageContext,
+        context: impl Into<Arc<MessageContext>>,
     ) -> Self {
         self.transformed(
             message_id,
@@ -364,7 +371,7 @@ mod tests {
         let expected = first.transformed(
             id,
             sections.clone(),
-            first.context().clone(),
+            first.shared_context(),
             MessageCreationSource::Batch,
         );
         let address = sections.as_ptr();
@@ -417,7 +424,7 @@ mod tests {
         let part = first.debatched(
             MessageId::new(2),
             vec![section(12, b"<line/>")],
-            first.context().clone(),
+            first.shared_context(),
         );
 
         assert_eq!(part.created_by(), MessageCreationSource::Debatch);

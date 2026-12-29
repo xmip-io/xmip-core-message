@@ -33,12 +33,11 @@
 
 use codec::CodecError;
 use codec::cursor::Cursor;
-use codec::field::{
-    counted, many, optional, place, placed, read_counted, read_optional, read_text, text,
-};
+use codec::field::{counted, many, optional, place, placed, read_counted, read_optional, text};
 use codec::form::{Form, numbered, opened};
 use codec::writer::ByteWriter;
 use context::MessageContext;
+use context::property::word;
 use std::sync::Arc;
 use stream::{Content, Stream};
 use xcore::{MessageId, ScalarValue, SectionId, StreamId};
@@ -182,9 +181,13 @@ impl Message {
         for _ in 1..count {
             RecordedSection::read(&mut cursor)?;
         }
-        let mut fields = MessageContext::new();
-        for _ in 0..cursor.varint()? {
-            fields = fields.with_value(read_text(&mut cursor)?, read_scalar(&mut cursor)?);
+        let values = cursor.varint()?;
+        // Room for what the bytes can hold, whatever the count says.
+        let room = usize::try_from(values).unwrap_or(usize::MAX);
+        let mut fields = MessageContext::with_room(room.min(cursor.remaining().len() / 2));
+        for _ in 0..values {
+            let name = word(borrowed_text(&mut cursor)?);
+            fields = fields.with_value(name, read_scalar(&mut cursor)?);
         }
         if !cursor.is_empty() {
             return Err(CodecError::new(format!(
@@ -348,7 +351,7 @@ fn read_scalar(cursor: &mut Cursor<'_>) -> Result<ScalarValue, CodecError> {
         1 => ScalarValue::Bool(cursor.byte()? != 0),
         2 => ScalarValue::Integer(cursor.i64_be()?),
         3 => ScalarValue::Decimal(f64::from_bits(cursor.u64_be()?)),
-        4 => ScalarValue::Text(read_text(cursor)?),
+        4 => ScalarValue::Text(word(borrowed_text(cursor)?)),
         5 => ScalarValue::Binary(read_counted(cursor)?.to_vec()),
         other => {
             return Err(CodecError::new(format!(
@@ -361,15 +364,17 @@ fn read_scalar(cursor: &mut Cursor<'_>) -> Result<ScalarValue, CodecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use context::property::claim;
     use std::assert_matches;
+    use xcore::Layer;
 
     fn context() -> MessageContext {
         MessageContext::new()
             .with_value(
-                "xmip.transport.mechanism",
+                claim(Layer::Transport).mechanism,
                 ScalarValue::Text("circumstance".into()),
             )
-            .with_value("xmip.transport.proven", ScalarValue::Bool(false))
+            .with_value(claim(Layer::Transport).proven, ScalarValue::Bool(false))
             .with_value("Amount", ScalarValue::Integer(-1200))
             .with_value("Rate", ScalarValue::Decimal(0.25))
             .with_value("Nothing", ScalarValue::Null)
