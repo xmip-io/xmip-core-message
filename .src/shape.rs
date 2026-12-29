@@ -227,7 +227,7 @@ mod tests {
         }
 
         fn media_types(&self) -> &'static [&'static str] {
-            &["application/octet-stream"]
+            &[codec::mime::OCTET_STREAM]
         }
 
         fn recognizes(&self, _: &[u8]) -> bool {
@@ -243,7 +243,11 @@ mod tests {
     }
 
     fn stream(bytes: &[u8], media: Option<&str>) -> Stream {
-        Stream::new(StreamId::new(7), bytes.to_vec(), media.map(str::to_string))
+        Stream::new(
+            StreamId::new(7),
+            bytes.to_vec(),
+            media.map(xcore::Word::given),
+        )
     }
 
     #[test]
@@ -256,7 +260,7 @@ mod tests {
         let by_look = choose(&shapes, &stream(b"a\nb", None)).expect("held");
         assert_eq!(by_look.map(Shape::technology), Some("lines"));
 
-        let fallback = choose(&shapes, &stream(b"ab", Some("image/png"))).expect("held");
+        let fallback = choose(&shapes, &stream(b"ab", Some(codec::mime::PNG))).expect("held");
         assert_eq!(fallback.map(Shape::technology), Some("binary"));
 
         let nothing = choose(&[&Lines], &stream(b"ab", None)).expect("held");
@@ -293,7 +297,7 @@ mod tests {
         );
         assert_eq!(
             media_type_of(&source).as_deref(),
-            Some("application/octet-stream")
+            Some(codec::mime::OCTET_STREAM)
         );
         assert_eq!(media_type_of(&stream(b"", Some(" ; "))), None);
     }

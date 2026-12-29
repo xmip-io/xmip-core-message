@@ -390,10 +390,10 @@ mod tests {
         assert_eq!(walked[2].offset, 40);
         assert_eq!(walked[3].bytes, b"UNZ+1+1");
 
-        let parts = parts(&walked, "application/edifact");
+        let parts = parts(&walked, codec::mime::EDIFACT);
         assert_eq!(parts[1].name.as_deref(), Some("UNH"));
         assert_eq!(parts[1].bytes, b"UNH+1+ORDERS:D:96A:UN");
-        assert_eq!(parts[1].media_type.as_deref(), Some("application/edifact"));
+        assert_eq!(parts[1].media_type.as_deref(), Some(codec::mime::EDIFACT));
         assert_eq!(first(&walked, "UNH").map(|s| s.offset), Some(17));
         assert_eq!(first(&walked, "BGM"), None);
     }

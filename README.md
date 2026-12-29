@@ -51,8 +51,9 @@ A Message's one binary form, what the Ledger keeps as the body of Xmip
 Storage's Message record, is here with the type (`message_record`):
 `Message::record` writes it — the form's number, the identifiers, lineage,
 treatment and Context in their order, and each Section's Stream by its
-identifier, media type and encoding, never its bytes, which the Ledger keeps in
-chunks, nor its length, which the Stream's own record keeps — and
+identifier, media type, encoding and context properties — each of those as
+where it stands in the Context, where that has it — never its bytes, which the
+Ledger keeps in chunks, nor its length, which the Stream's own record keeps — and
 `Message::from_record` reads it back, each Stream kept (`Stream::kept`)
 where its caller reads it from, never whole. What the bytes hold is a
 `codec::form::Form`, `xmip-core-library-codec`'s one binary form: the

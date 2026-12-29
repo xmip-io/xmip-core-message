@@ -20,6 +20,7 @@
 //!   the Stream directly.
 
 pub mod message_record;
+mod property_record;
 pub mod protobuf;
 pub mod record;
 pub mod scan;
@@ -28,7 +29,7 @@ mod shape;
 
 pub use shape::{Part, Shape, ShapeError, Shaped, Stop, choose, loaded, media_type_of};
 
-use context::MessageContext;
+use context::Context;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use stream::Stream;
@@ -174,7 +175,7 @@ pub struct Message {
     created_by: MessageCreationSource,
     treatment: MessageTreatment,
     sections: Sections,
-    context: Arc<MessageContext>,
+    context: Arc<Context>,
 }
 
 impl Message {
@@ -182,7 +183,7 @@ impl Message {
     pub fn received(
         message_id: MessageId,
         sections: impl Into<Arc<[MessageSection]>>,
-        context: impl Into<Arc<MessageContext>>,
+        context: impl Into<Arc<Context>>,
         treatment: MessageTreatment,
     ) -> Self {
         Self {
@@ -244,14 +245,14 @@ impl Message {
     }
 
     #[must_use]
-    pub fn context(&self) -> &MessageContext {
+    pub fn context(&self) -> &Context {
         &self.context
     }
 
     /// Its Context, for a next Message that has the same one: referred to,
     /// never copied.
     #[must_use]
-    pub fn shared_context(&self) -> Arc<MessageContext> {
+    pub fn shared_context(&self) -> Arc<Context> {
         Arc::clone(&self.context)
     }
 
@@ -267,7 +268,7 @@ impl Message {
         &self,
         message_id: MessageId,
         sections: impl Into<Arc<[MessageSection]>>,
-        context: impl Into<Arc<MessageContext>>,
+        context: impl Into<Arc<Context>>,
         created_by: MessageCreationSource,
     ) -> Self {
         Self {
@@ -301,7 +302,7 @@ impl Message {
     /// The Sections are shared with the previous generation rather than copied,
     /// which is the payoff for the Stream being immutable.
     #[must_use]
-    pub fn assigned(&self, message_id: MessageId, context: impl Into<Arc<MessageContext>>) -> Self {
+    pub fn assigned(&self, message_id: MessageId, context: impl Into<Arc<Context>>) -> Self {
         Self {
             id: message_id,
             previous_message_id: Some(self.id),
@@ -322,7 +323,7 @@ impl Message {
         &self,
         message_id: MessageId,
         sections: impl Into<Arc<[MessageSection]>>,
-        context: impl Into<Arc<MessageContext>>,
+        context: impl Into<Arc<Context>>,
     ) -> Self {
         self.transformed(
             message_id,
@@ -358,7 +359,7 @@ mod tests {
         Message::received(
             MessageId::new(1),
             vec![section(10, b"<order/>")],
-            MessageContext::new(),
+            Context::new(),
             MessageTreatment::default(),
         )
     }
@@ -380,7 +381,7 @@ mod tests {
         assert!(Arc::ptr_eq(&batch.context, &first.context));
         assert_eq!(batch, expected);
         assert_eq!(batch.record(), expected.record());
-        let next = batch.assigned(MessageId::new(3), MessageContext::new());
+        let next = batch.assigned(MessageId::new(3), Context::new());
         assert_eq!(next.sections().as_ptr(), address);
     }
 
@@ -389,7 +390,7 @@ mod tests {
         let first = received();
         let assigned = first.assigned(
             MessageId::new(2),
-            MessageContext::new().with_value("order.id", xcore::ScalarValue::Text("A-1".into())),
+            Context::new().with_value("order.id", xcore::ScalarValue::Text("A-1".into())),
         );
 
         assert_eq!(assigned.generation(), 1);
@@ -407,7 +408,7 @@ mod tests {
         let transformed = first.transformed(
             MessageId::new(2),
             vec![section(11, b"<Order/>")],
-            MessageContext::new(),
+            Context::new(),
             MessageCreationSource::Transformation,
         );
 
@@ -439,7 +440,7 @@ mod tests {
     #[test]
     fn the_previous_generation_is_untouched() {
         let first = received();
-        let second = first.assigned(MessageId::new(2), MessageContext::new());
+        let second = first.assigned(MessageId::new(2), Context::new());
 
         assert_eq!(second.generation(), 1);
         assert_eq!(first.generation(), 0);
@@ -450,8 +451,8 @@ mod tests {
     #[test]
     fn lineage_points_backwards_one_generation_at_a_time() {
         let first = received();
-        let second = first.assigned(MessageId::new(2), MessageContext::new());
-        let third = second.assigned(MessageId::new(3), MessageContext::new());
+        let second = first.assigned(MessageId::new(2), Context::new());
+        let third = second.assigned(MessageId::new(3), Context::new());
 
         assert_eq!(third.previous_message_id(), Some(second.message_id()));
         assert_eq!(second.previous_message_id(), Some(first.message_id()));
@@ -462,7 +463,7 @@ mod tests {
     fn treatment_survives_derivation() {
         let treatment = MessageTreatment::PASS_THROUGH;
         let first = received().with_treatment(treatment);
-        let second = first.assigned(MessageId::new(2), MessageContext::new());
+        let second = first.assigned(MessageId::new(2), Context::new());
 
         assert_eq!(second.treatment(), treatment);
     }

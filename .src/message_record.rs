@@ -5,8 +5,8 @@
 //!
 //! **The Message, not its content.** A Section's Stream is in the Ledger
 //! already, in chunks, under its own identifier, and a Stream is never
-//! copied: the record keeps the Stream's identifier, its media type and the
-//! encoding its text is in, and
+//! copied: the record keeps the Stream's identifier, its media type, the
+//! encoding its text is in and its context properties, and
 //! a record read back holds each Stream kept where its caller reads it
 //! from — the Ledger's chunks, at the length the Stream's own record keeps
 //! — never whole. What the Message accumulates — its lineage, its treatment, its
@@ -28,29 +28,32 @@
 //!
 //! One form, here, with the type it writes: Xmip Storage keeps the body as
 //! it is given, byte for byte, and nothing else writes a Message's.
-//! The numbered header uses [`Form`]. Ordered Sections and Context fields
-//! follow it. Validate the entire record before asking the Ledger for a
+//! The numbered header uses [`Form`]. The Context's fields and the ordered
+//! Sections follow it. A Stream's context property the Message's Context
+//! holds as it is, and it holds them all as the Message is made of the Stream,
+//! is written as where it stands there: a byte, and no value twice. Validate the entire record before asking the Ledger for a
 //! Stream, then bind Sections in order from the original bytes.
 
 use codec::CodecError;
 use codec::cursor::Cursor;
 use codec::encoding::Encoding;
-use codec::field::{counted, many, optional, place, placed, read_counted, read_optional, text};
+use codec::field::{many, optional, place, placed, read_optional, text};
 use codec::form::{Form, numbered, opened};
 use codec::writer::ByteWriter;
-use context::MessageContext;
+use context::Context;
 use context::property::word;
 use std::sync::Arc;
 use stream::{Content, Stream};
-use xcore::{MessageId, ScalarValue, SectionId, StreamId};
+use xcore::{MessageId, SectionId, StreamId, Word};
 
+use crate::property_record::{borrowed_text, kept, read_kept, read_scalar, scalar};
 use crate::{
     ExecutionProfile, Message, MessageCreationSource, MessageDurability, MessagePriority,
     MessageSection, MessageTreatment,
 };
 
 /// The form's number, the first byte of every record written in it.
-pub const FORM: u8 = 3;
+pub const FORM: u8 = 4;
 
 /// An enumeration's word, as the enum names its variant: what Xmip
 /// Storage's `message` columns keep, and what a search asks them by, with
@@ -137,6 +140,11 @@ impl Message {
         let fields = self.context.iter().count();
         let mut out = Vec::with_capacity(128 + 48 * fields);
         numbered(&mut out, FORM, &Header::of(self));
+        out.varint(fields as u64);
+        for (name, value) in self.context.iter() {
+            text(&mut out, name);
+            scalar(&mut out, value);
+        }
         many(&mut out, self.sections(), |out, section| {
             out.u128_be(section.section_id.value());
             optional(out, section.name.as_deref(), text);
@@ -144,12 +152,8 @@ impl Message {
             optional(out, section.stream.media_type(), text);
             optional(out, section.stream.encoding().map(Encoding::name), text);
             optional(out, section.contract.as_deref(), text);
+            kept(out, section.stream.context(), &self.context);
         });
-        out.varint(fields as u64);
-        for (name, value) in self.context.iter() {
-            text(&mut out, name);
-            scalar(&mut out, value);
-        }
         out
     }
 
@@ -173,24 +177,24 @@ impl Message {
         let mut cursor = Cursor::new(bytes);
         opened(&mut cursor, FORM, "a Message record")?;
         let recorded = Header::read(&mut cursor)?;
+        let values = cursor.varint()?;
+        // Room for what the bytes can hold, whatever the count says.
+        let room = usize::try_from(values).unwrap_or(usize::MAX);
+        let mut fields = Context::with_room(room.min(cursor.remaining().len() / 2));
+        for _ in 0..values {
+            let name = word(borrowed_text(&mut cursor)?);
+            fields = fields.with_value(name, read_scalar(&mut cursor)?);
+        }
         let count = usize::try_from(cursor.varint()?)
             .map_err(|_size| CodecError::new("too many Message Sections"))?;
         // Keep the common single Section on the stack. For a Batch, save
         // a cursor into the input and validate the rest without allocating.
         let first = (count != 0)
-            .then(|| RecordedSection::read(&mut cursor))
+            .then(|| RecordedSection::read(&mut cursor, &fields))
             .transpose()?;
         let mut tail = cursor.clone();
         for _ in 1..count {
-            RecordedSection::read(&mut cursor)?;
-        }
-        let values = cursor.varint()?;
-        // Room for what the bytes can hold, whatever the count says.
-        let room = usize::try_from(values).unwrap_or(usize::MAX);
-        let mut fields = MessageContext::with_room(room.min(cursor.remaining().len() / 2));
-        for _ in 0..values {
-            let name = word(borrowed_text(&mut cursor)?);
-            fields = fields.with_value(name, read_scalar(&mut cursor)?);
+            RecordedSection::read(&mut cursor, &fields)?;
         }
         if !cursor.is_empty() {
             return Err(CodecError::new(format!(
@@ -203,7 +207,7 @@ impl Message {
         if let Some(first) = first {
             sections.push(first.bind(&mut content)?);
             for _ in 1..count {
-                sections.push(RecordedSection::read(&mut tail)?.bind(&mut content)?);
+                sections.push(RecordedSection::read(&mut tail, &fields)?.bind(&mut content)?);
             }
         }
         Ok(Self {
@@ -287,15 +291,17 @@ struct RecordedSection<'a> {
     media_type: Option<&'a str>,
     encoding: Option<Encoding>,
     contract: Option<&'a str>,
+    context: Context,
 }
 
-fn borrowed_text<'a>(cursor: &mut Cursor<'a>) -> codec::Result<&'a str> {
-    std::str::from_utf8(read_counted(cursor)?)
-        .map_err(|_utf8| CodecError::new("text that is not UTF-8"))
+/// A media type read from a record: the program's own text where it is one
+/// the program names, else copied once.
+fn media_word(text: &str) -> Word {
+    codec::mime::known(text).map_or_else(|| Word::given(text), Word::known)
 }
 
 impl<'a> RecordedSection<'a> {
-    fn read(cursor: &mut Cursor<'a>) -> codec::Result<Self> {
+    fn read(cursor: &mut Cursor<'a>, held: &Context) -> codec::Result<Self> {
         Ok(Self {
             section_id: SectionId::new(cursor.u128_be()?),
             name: read_optional(cursor, borrowed_text)?,
@@ -303,6 +309,7 @@ impl<'a> RecordedSection<'a> {
             media_type: read_optional(cursor, borrowed_text)?,
             encoding: read_optional(cursor, |c| Encoding::named(borrowed_text(c)?))?,
             contract: read_optional(cursor, borrowed_text)?,
+            context: read_kept(cursor, held)?,
         })
     }
 
@@ -314,68 +321,24 @@ impl<'a> RecordedSection<'a> {
         Ok(MessageSection {
             section_id: self.section_id,
             name: self.name.map(str::to_owned),
-            stream: Stream::kept(
-                self.stream,
-                length,
-                self.media_type.map(str::to_owned),
-                kept,
-            )
-            .written_in(self.encoding),
+            stream: Stream::kept(self.stream, length, self.media_type.map(media_word), kept)
+                .written_in(self.encoding)
+                .with_context(self.context),
             contract: self.contract.map(str::to_owned),
         })
     }
 }
 
-/// A Context value: its kind's number, then the value.
-fn scalar(out: &mut Vec<u8>, value: &ScalarValue) {
-    match value {
-        ScalarValue::Null => {
-            out.byte(0);
-        }
-        ScalarValue::Bool(yes) => {
-            out.byte(1).byte(u8::from(*yes));
-        }
-        ScalarValue::Integer(integer) => {
-            out.byte(2).i64_be(*integer);
-        }
-        ScalarValue::Decimal(decimal) => {
-            out.byte(3).u64_be(decimal.to_bits());
-        }
-        ScalarValue::Text(value) => {
-            out.byte(4);
-            text(out, value);
-        }
-        ScalarValue::Binary(bytes) => {
-            counted(out.byte(5), bytes);
-        }
-    }
-}
-
-fn read_scalar(cursor: &mut Cursor<'_>) -> Result<ScalarValue, CodecError> {
-    Ok(match cursor.byte()? {
-        0 => ScalarValue::Null,
-        1 => ScalarValue::Bool(cursor.byte()? != 0),
-        2 => ScalarValue::Integer(cursor.i64_be()?),
-        3 => ScalarValue::Decimal(f64::from_bits(cursor.u64_be()?)),
-        4 => ScalarValue::Text(word(borrowed_text(cursor)?)),
-        5 => ScalarValue::Binary(read_counted(cursor)?.to_vec()),
-        other => {
-            return Err(CodecError::new(format!(
-                "no Context value kind is numbered {other}"
-            )));
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use context::property::claim;
+    use context::property::{SOURCE_URI, claim};
     use std::assert_matches;
     use xcore::Layer;
+    use xcore::ScalarValue;
 
-    fn context() -> MessageContext {
-        MessageContext::new()
+    fn context() -> Context {
+        Context::new()
             .with_value(
                 claim(Layer::Transport).mechanism,
                 ScalarValue::Text("circumstance".into()),
@@ -394,7 +357,12 @@ mod tests {
             stream: Stream::new(
                 StreamId::new(3),
                 b"<Order/>".to_vec(),
-                Some("application/xml".into()),
+                Some(codec::mime::XML.into()),
+            )
+            .with_context(
+                Context::new()
+                    .with_value("Amount", ScalarValue::Integer(-1200))
+                    .with_value(SOURCE_URI, ScalarValue::Text("file:///in/a.xml".into())),
             ),
             contract: Some("xmip-core-contract-xml".to_string()),
         };
@@ -428,22 +396,25 @@ mod tests {
 
     /// The bytes `received()` and its assigned copy are written as, taken
     /// from the encoder that wrote them before the form was a `Form`
-    /// (2026-11-13): the form may not change.
+    /// (2026-11-13), and from form 4 since, each Section's Stream with its own
+    /// context (2026-12-29): the form may not change.
     const RECEIVED: &str = concat!(
-        "03000000000000000000000000000000010000000402010100000000000000000000000000000002",
-        "0104626f647900000000000000000000000000000003010f6170706c69636174696f6e2f786d6c0001",
-        "16786d69702d636f72652d636f6e74726163742d786d6c0606416d6f756e7402fffffffffffffb50",
+        "04000000000000000000000000000000010000000402010606416d6f756e7402fffffffffffffb50",
         "074e6f7468696e67000452617465033fd000000000000003526177050200ff18786d69702e747261",
         "6e73706f72742e6d656368616e69736d040c63697263756d7374616e636515786d69702e7472616e",
-        "73706f72742e70726f76656e0100",
+        "73706f72742e70726f76656e010001000000000000000000000000000000020104626f6479000000",
+        "00000000000000000000000003010f6170706c69636174696f6e2f786d6c000116786d69702d636f",
+        "72652d636f6e74726163742d786d6c0201000a736f757263652e757269041066696c653a2f2f2f69",
+        "6e2f612e786d6c",
     );
     const ASSIGNED: &str = concat!(
-        "03000000000000000000000000000000040100000000000000000000000000000001010104020101",
-        "000000000000000000000000000000020104626f647900000000000000000000000000000003010f",
-        "6170706c69636174696f6e2f786d6c000116786d69702d636f72652d636f6e74726163742d786d6c06",
+        "04000000000000000000000000000000040100000000000000000000000000000001010104020106",
         "06416d6f756e7402fffffffffffffb50074e6f7468696e67000452617465033fd000000000000003",
         "526177050200ff18786d69702e7472616e73706f72742e6d656368616e69736d040c63697263756d",
-        "7374616e636515786d69702e7472616e73706f72742e70726f76656e0100",
+        "7374616e636515786d69702e7472616e73706f72742e70726f76656e010001000000000000000000",
+        "000000000000020104626f647900000000000000000000000000000003010f6170706c6963617469",
+        "6f6e2f786d6c000116786d69702d636f72652d636f6e74726163742d786d6c0201000a736f757263",
+        "652e757269041066696c653a2f2f2f696e2f612e786d6c",
     );
 
     #[test]
