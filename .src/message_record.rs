@@ -5,7 +5,8 @@
 //!
 //! **The Message, not its content.** A Section's Stream is in the Ledger
 //! already, in chunks, under its own identifier, and a Stream is never
-//! copied: the record keeps the Stream's identifier and its media type, and
+//! copied: the record keeps the Stream's identifier, its media type and the
+//! encoding its text is in, and
 //! a record read back holds each Stream kept where its caller reads it
 //! from — the Ledger's chunks, at the length the Stream's own record keeps
 //! — never whole. What the Message accumulates — its lineage, its treatment, its
@@ -33,6 +34,7 @@
 
 use codec::CodecError;
 use codec::cursor::Cursor;
+use codec::encoding::Encoding;
 use codec::field::{counted, many, optional, place, placed, read_counted, read_optional, text};
 use codec::form::{Form, numbered, opened};
 use codec::writer::ByteWriter;
@@ -48,7 +50,7 @@ use crate::{
 };
 
 /// The form's number, the first byte of every record written in it.
-pub const FORM: u8 = 2;
+pub const FORM: u8 = 3;
 
 /// An enumeration's word, as the enum names its variant: what Xmip
 /// Storage's `message` columns keep, and what a search asks them by, with
@@ -140,6 +142,7 @@ impl Message {
             optional(out, section.name.as_deref(), text);
             out.u128_be(section.stream.id().value());
             optional(out, section.stream.media_type(), text);
+            optional(out, section.stream.encoding().map(Encoding::name), text);
             optional(out, section.contract.as_deref(), text);
         });
         out.varint(fields as u64);
@@ -282,6 +285,7 @@ struct RecordedSection<'a> {
     name: Option<&'a str>,
     stream: StreamId,
     media_type: Option<&'a str>,
+    encoding: Option<Encoding>,
     contract: Option<&'a str>,
 }
 
@@ -297,6 +301,7 @@ impl<'a> RecordedSection<'a> {
             name: read_optional(cursor, borrowed_text)?,
             stream: StreamId::new(cursor.u128_be()?),
             media_type: read_optional(cursor, borrowed_text)?,
+            encoding: read_optional(cursor, |c| Encoding::named(borrowed_text(c)?))?,
             contract: read_optional(cursor, borrowed_text)?,
         })
     }
@@ -314,7 +319,8 @@ impl<'a> RecordedSection<'a> {
                 length,
                 self.media_type.map(str::to_owned),
                 kept,
-            ),
+            )
+            .written_in(self.encoding),
             contract: self.contract.map(str::to_owned),
         })
     }
@@ -424,17 +430,17 @@ mod tests {
     /// from the encoder that wrote them before the form was a `Form`
     /// (2026-11-13): the form may not change.
     const RECEIVED: &str = concat!(
-        "02000000000000000000000000000000010000000402010100000000000000000000000000000002",
-        "0104626f647900000000000000000000000000000003010f6170706c69636174696f6e2f786d6c01",
+        "03000000000000000000000000000000010000000402010100000000000000000000000000000002",
+        "0104626f647900000000000000000000000000000003010f6170706c69636174696f6e2f786d6c0001",
         "16786d69702d636f72652d636f6e74726163742d786d6c0606416d6f756e7402fffffffffffffb50",
         "074e6f7468696e67000452617465033fd000000000000003526177050200ff18786d69702e747261",
         "6e73706f72742e6d656368616e69736d040c63697263756d7374616e636515786d69702e7472616e",
         "73706f72742e70726f76656e0100",
     );
     const ASSIGNED: &str = concat!(
-        "02000000000000000000000000000000040100000000000000000000000000000001010104020101",
+        "03000000000000000000000000000000040100000000000000000000000000000001010104020101",
         "000000000000000000000000000000020104626f647900000000000000000000000000000003010f",
-        "6170706c69636174696f6e2f786d6c0116786d69702d636f72652d636f6e74726163742d786d6c06",
+        "6170706c69636174696f6e2f786d6c000116786d69702d636f72652d636f6e74726163742d786d6c06",
         "06416d6f756e7402fffffffffffffb50074e6f7468696e67000452617465033fd000000000000003",
         "526177050200ff18786d69702e7472616e73706f72742e6d656368616e69736d040c63697263756d",
         "7374616e636515786d69702e7472616e73706f72742e70726f76656e0100",
@@ -462,6 +468,23 @@ mod tests {
                 Message::from_record(&record, ledger).expect("read"),
                 message
             );
+        }
+    }
+
+    #[test]
+    fn a_section_comes_back_in_the_encoding_it_is_in() {
+        for encoding in [Encoding::UTF_8, Encoding::UTF_16BE] {
+            let mut section = received().sections()[0].clone();
+            section.stream = section.stream.written_in(Some(encoding));
+            let message = Message::received(
+                MessageId::new(1),
+                vec![section],
+                context(),
+                MessageTreatment::PASS_THROUGH,
+            );
+            let read = Message::from_record(&message.record(), ledger).expect("read");
+            assert_eq!(read.sections()[0].stream.encoding(), Some(encoding));
+            assert_eq!(read, message);
         }
     }
 
