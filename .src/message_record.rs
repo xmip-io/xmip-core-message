@@ -5,11 +5,11 @@
 //!
 //! **The Message, not its content.** A Section's Stream is in the Ledger
 //! already, in chunks, under its own identifier, and a Stream is never
-//! copied: the record keeps the Stream's identifier, its media type, the
+//! copied: the record keeps the Stream's identifier, its predecessor's, its media type, the
 //! encoding its text is in and its context properties, and
 //! a record read back holds each Stream kept where its caller reads it
 //! from — the Ledger's chunks, at the length the Stream's own record keeps
-//! — never whole. What the Message accumulates — its lineage, its treatment, its
+//! — never whole. What the Message was made with — its lineage, its treatment, its
 //! Context — is written whole.
 //!
 //! **Binary, not JSON.** The record is written for every Message and read
@@ -43,7 +43,7 @@ use codec::writer::ByteWriter;
 use context::Context;
 use context::property::word;
 use std::sync::Arc;
-use stream::{Content, XmipStream};
+use stream::{BaseStream, Content, XmipStream};
 use xcore::{SectionId, Word, XmipMessageId, XmipStreamId};
 
 use crate::property_record::{borrowed_text, kept, read_kept, read_scalar, scalar};
@@ -53,7 +53,7 @@ use crate::{
 };
 
 /// The form's number, the first byte of every record written in it.
-pub const FORM: u8 = 4;
+pub const FORM: u8 = 5;
 
 /// An enumeration's word, as the enum names its variant: what Xmip
 /// Storage's `message` columns keep, and what a search asks them by, with
@@ -149,6 +149,9 @@ impl XmipMessage {
             out.u128_be(section.section_id.value());
             optional(out, section.name.as_deref(), text);
             out.u128_be(section.stream.id().value());
+            optional(out, section.stream.previous_stream_id(), |out, id| {
+                out.u128_be(id.value());
+            });
             optional(out, section.stream.media_type(), text);
             optional(out, section.stream.encoding().map(Encoding::name), text);
             optional(out, section.contract.as_deref(), text);
@@ -158,7 +161,7 @@ impl XmipMessage {
     }
 
     /// The Message `bytes` hold in its one binary form, and nothing after
-    /// it, each Section's Stream kept ([`XmipStream::kept`]) where `content`
+    /// it, each Section's Stream kept ([`BaseStream::kept`]) where `content`
     /// says its identifier's bytes are read from — the Ledger's chunks,
     /// which this crate does not reach — and how long the Stream is: its
     /// length has one home, the Stream's own record beside its chunks, not
@@ -288,6 +291,7 @@ struct RecordedSection<'a> {
     section_id: SectionId,
     name: Option<&'a str>,
     stream: XmipStreamId,
+    previous_stream: Option<XmipStreamId>,
     media_type: Option<&'a str>,
     encoding: Option<Encoding>,
     contract: Option<&'a str>,
@@ -306,6 +310,7 @@ impl<'a> RecordedSection<'a> {
             section_id: SectionId::new(cursor.u128_be()?),
             name: read_optional(cursor, borrowed_text)?,
             stream: XmipStreamId::new(cursor.u128_be()?),
+            previous_stream: read_optional(cursor, |c| Ok(XmipStreamId::new(c.u128_be()?)))?,
             media_type: read_optional(cursor, borrowed_text)?,
             encoding: read_optional(cursor, |c| Encoding::named(borrowed_text(c)?))?,
             contract: read_optional(cursor, borrowed_text)?,
@@ -318,14 +323,15 @@ impl<'a> RecordedSection<'a> {
         content: &mut impl FnMut(XmipStreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
     ) -> codec::Result<XmipMessageSection> {
         let (length, kept) = content(self.stream)?;
-        Ok(XmipMessageSection {
-            section_id: self.section_id,
-            name: self.name.map(str::to_owned),
-            stream: XmipStream::kept(self.stream, length, self.media_type.map(media_word), kept)
-                .written_in(self.encoding)
-                .with_context(self.context),
-            contract: self.contract.map(str::to_owned),
-        })
+        let base = BaseStream::kept(length, self.media_type.map(media_word), kept)
+            .written_in(self.encoding)
+            .with_context(self.context);
+        Ok(XmipMessageSection::new(
+            self.section_id,
+            self.name.map(str::to_owned),
+            XmipStream::of(self.stream, self.previous_stream, base),
+            self.contract.map(str::to_owned),
+        ))
     }
 }
 
@@ -351,21 +357,20 @@ mod tests {
     }
 
     fn received() -> XmipMessage {
-        let section = XmipMessageSection {
-            section_id: SectionId::new(2),
-            name: Some("body".to_string()),
-            stream: XmipStream::new(
+        let section = XmipMessageSection::new(
+            SectionId::new(2),
+            Some("body".to_string()),
+            XmipStream::of(
                 XmipStreamId::new(3),
-                b"<Order/>".to_vec(),
-                Some(codec::mime::XML.into()),
-            )
-            .with_context(
-                Context::new()
-                    .with_value("Amount", ScalarValue::Integer(-1200))
-                    .with_value(SOURCE_URI, ScalarValue::Text("file:///in/a.xml".into())),
+                Some(XmipStreamId::new(9)),
+                BaseStream::new(b"<Order/>".to_vec(), Some(codec::mime::XML.into())).with_context(
+                    Context::new()
+                        .with_value("Amount", ScalarValue::Integer(-1200))
+                        .with_value(SOURCE_URI, ScalarValue::Text("file:///in/a.xml".into())),
+                ),
             ),
-            contract: Some("xmip-core-contract-xml".to_string()),
-        };
+            Some("xmip-core-contract-xml".to_string()),
+        );
         XmipMessage::received(
             XmipMessageId::new(1),
             vec![section],
@@ -399,20 +404,22 @@ mod tests {
     /// (2026-11-13), and from form 4 since, each Section's Stream with its own
     /// context (2026-12-29): the form may not change.
     const RECEIVED: &str = concat!(
-        "04000000000000000000000000000000010000000402010606416d6f756e7402fffffffffffffb50",
+        "05000000000000000000000000000000010000000402010606416d6f756e7402fffffffffffffb50",
         "074e6f7468696e67000452617465033fd000000000000003526177050200ff18786d69702e747261",
         "6e73706f72742e6d656368616e69736d040c63697263756d7374616e636515786d69702e7472616e",
         "73706f72742e70726f76656e010001000000000000000000000000000000020104626f6479000000",
-        "00000000000000000000000003010f6170706c69636174696f6e2f786d6c000116786d69702d636f",
+        "00000000000000000000000003010000000000000000000000000000000901",
+        "0f6170706c69636174696f6e2f786d6c000116786d69702d636f",
         "72652d636f6e74726163742d786d6c0201000a736f757263652e757269041066696c653a2f2f2f69",
         "6e2f612e786d6c",
     );
     const ASSIGNED: &str = concat!(
-        "04000000000000000000000000000000040100000000000000000000000000000001010104020106",
+        "05000000000000000000000000000000040100000000000000000000000000000001010104020106",
         "06416d6f756e7402fffffffffffffb50074e6f7468696e67000452617465033fd000000000000003",
         "526177050200ff18786d69702e7472616e73706f72742e6d656368616e69736d040c63697263756d",
         "7374616e636515786d69702e7472616e73706f72742e70726f76656e010001000000000000000000",
-        "000000000000020104626f647900000000000000000000000000000003010f6170706c6963617469",
+        "000000000000020104626f64790000000000000000000000000000000301000000000000000000000000000000090",
+        "10f6170706c6963617469",
         "6f6e2f786d6c000116786d69702d636f72652d636f6e74726163742d786d6c0201000a736f757263",
         "652e757269041066696c653a2f2f2f696e2f612e786d6c",
     );
@@ -448,8 +455,10 @@ mod tests {
     #[test]
     fn a_section_comes_back_in_the_encoding_it_is_in() {
         for encoding in [Encoding::UTF_8, Encoding::UTF_16BE] {
-            let mut section = received().sections()[0].clone();
-            section.stream = section.stream.written_in(Some(encoding));
+            let kept = received().sections()[0].clone();
+            let base = kept.stream().base().clone().written_in(Some(encoding));
+            let stream = XmipStream::of(kept.stream().id(), None, base);
+            let section = XmipMessageSection::new(kept.section_id(), None, stream, None);
             let message = XmipMessage::received(
                 XmipMessageId::new(1),
                 vec![section],
@@ -466,10 +475,13 @@ mod tests {
     fn a_large_batch_binds_each_section_in_order_and_keeps_its_encoding() {
         let template = received().sections()[0].clone();
         let sections: Vec<XmipMessageSection> = (1..=4096)
-            .map(|id| XmipMessageSection {
-                section_id: SectionId::new(id),
-                name: Some(format!("record {id}")),
-                ..template.clone()
+            .map(|id| {
+                XmipMessageSection::new(
+                    SectionId::new(id),
+                    Some(format!("record {id}")),
+                    template.stream().clone(),
+                    template.contract().map(str::to_owned),
+                )
             })
             .collect();
         let message = received().transformed(
@@ -493,11 +505,13 @@ mod tests {
     #[test]
     fn a_bad_tail_never_reaches_the_ledger_and_a_missing_stream_stops_the_walk() {
         let sections: Vec<_> = (1..=4)
-            .map(|id| XmipMessageSection {
-                section_id: SectionId::new(id),
-                name: None,
-                stream: XmipStream::new(XmipStreamId::new(id), vec![], None),
-                contract: None,
+            .map(|id| {
+                XmipMessageSection::new(
+                    SectionId::new(id),
+                    None,
+                    XmipStream::new(XmipStreamId::new(id), vec![], None),
+                    None,
+                )
             })
             .collect();
         let bytes = received()
@@ -531,10 +545,12 @@ mod tests {
     #[test]
 
     fn the_record_keeps_the_stream_by_its_identifier_not_its_bytes() {
-        let section = XmipMessageSection {
-            stream: XmipStream::new(XmipStreamId::new(3), vec![b'x'; 100_000], None),
-            ..received().sections()[0].clone()
-        };
+        let section = XmipMessageSection::new(
+            SectionId::new(2),
+            None,
+            XmipStream::new(XmipStreamId::new(3), vec![b'x'; 100_000], None),
+            None,
+        );
         let large = XmipMessage::received(
             XmipMessageId::new(1),
             vec![section],

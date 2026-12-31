@@ -131,13 +131,51 @@ impl Default for XmipMessageTreatment {
     }
 }
 
-/// One addressable part of a Message, over one Stream.
+/// One addressable part of a Message, over one Stream: immutable, as the
+/// Message it is part of. Everything is given as it is made.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct XmipMessageSection {
-    pub section_id: SectionId,
-    pub name: Option<String>,
-    pub stream: XmipStream,
-    pub contract: Option<String>,
+    section_id: SectionId,
+    name: Option<String>,
+    stream: XmipStream,
+    contract: Option<String>,
+}
+
+impl XmipMessageSection {
+    #[must_use]
+    pub const fn new(
+        section_id: SectionId,
+        name: Option<String>,
+        stream: XmipStream,
+        contract: Option<String>,
+    ) -> Self {
+        Self {
+            section_id,
+            name,
+            stream,
+            contract,
+        }
+    }
+
+    #[must_use]
+    pub const fn section_id(&self) -> SectionId {
+        self.section_id
+    }
+
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    #[must_use]
+    pub const fn stream(&self) -> &XmipStream {
+        &self.stream
+    }
+
+    #[must_use]
+    pub fn contract(&self) -> Option<&str> {
+        self.contract.as_deref()
+    }
 }
 
 /// Keep already shared slices as they are. A large assembled Batch can
@@ -223,6 +261,8 @@ impl XmipMessage {
         self.created_by
     }
 
+    /// Its treatment: declared once, as the first of its lineage is made, and
+    /// carried by every one made from it, not re-decided per generation.
     #[must_use]
     pub const fn treatment(&self) -> XmipMessageTreatment {
         self.treatment
@@ -332,13 +372,6 @@ impl XmipMessage {
             XmipMessageCreationSource::Debatch,
         )
     }
-
-    /// Treatment is declared once and carried, not re-decided per generation.
-    #[must_use]
-    pub fn with_treatment(mut self, treatment: XmipMessageTreatment) -> Self {
-        self.treatment = treatment;
-        self
-    }
 }
 
 #[cfg(test)]
@@ -347,12 +380,12 @@ mod tests {
     use xcore::XmipStreamId;
 
     fn section(stream_id: u128, bytes: &[u8]) -> XmipMessageSection {
-        XmipMessageSection {
-            section_id: SectionId::new(stream_id),
-            name: Some("body".to_string()),
-            stream: XmipStream::new(XmipStreamId::new(stream_id), bytes.to_vec(), None),
-            contract: None,
-        }
+        XmipMessageSection::new(
+            SectionId::new(stream_id),
+            Some("body".to_string()),
+            XmipStream::new(XmipStreamId::new(stream_id), bytes.to_vec(), None),
+            None,
+        )
     }
 
     fn received() -> XmipMessage {
@@ -462,7 +495,12 @@ mod tests {
     #[test]
     fn treatment_survives_derivation() {
         let treatment = XmipMessageTreatment::PASS_THROUGH;
-        let first = received().with_treatment(treatment);
+        let first = XmipMessage::received(
+            XmipMessageId::new(1),
+            vec![section(10, b"<order/>")],
+            Context::new(),
+            treatment,
+        );
         let second = first.assigned(XmipMessageId::new(2), Context::new());
 
         assert_eq!(second.treatment(), treatment);
