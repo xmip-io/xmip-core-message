@@ -17,7 +17,7 @@
 //! names, no padding: identifiers as 16 bytes big-endian, a count, a length
 //! or a generation as a varint, text as its length and its UTF-8 bytes, an
 //! absent value as one byte saying so, each enumeration as its number in the
-//! form (its word, [`MessagePriority::word`] and its siblings, is what Xmip
+//! form (its word, [`XmipMessagePriority::word`] and its siblings, is what Xmip
 //! Storage's columns keep). JSON
 //! would spend bytes on names and time on a text parser at every hand-on,
 //! and the estate keeps no JSON at rest (ADR-0031 clause 3). The first byte
@@ -43,13 +43,13 @@ use codec::writer::ByteWriter;
 use context::Context;
 use context::property::word;
 use std::sync::Arc;
-use stream::{Content, Stream};
-use xcore::{MessageId, SectionId, StreamId, Word};
+use stream::{Content, XmipStream};
+use xcore::{SectionId, Word, XmipMessageId, XmipStreamId};
 
 use crate::property_record::{borrowed_text, kept, read_kept, read_scalar, scalar};
 use crate::{
-    ExecutionProfile, Message, MessageCreationSource, MessageDurability, MessagePriority,
-    MessageSection, MessageTreatment,
+    ExecutionProfile, XmipMessage, XmipMessageCreationSource, XmipMessageDurability,
+    XmipMessagePriority, XmipMessageSection, XmipMessageTreatment,
 };
 
 /// The form's number, the first byte of every record written in it.
@@ -79,14 +79,14 @@ macro_rules! worded {
     };
 }
 
-worded!(MessageCreationSource, SOURCES, "created_by", {
+worded!(XmipMessageCreationSource, SOURCES, "created_by", {
     Receive,
     Assignment,
     Transformation,
     Batch,
     Debatch,
 });
-worded!(MessagePriority, PRIORITIES, "priority", {
+worded!(XmipMessagePriority, PRIORITIES, "priority", {
     Immediate,
     High,
     Normal,
@@ -98,7 +98,7 @@ worded!(ExecutionProfile, PROFILES, "execution_profile", {
     Business,
     PassThrough,
 });
-worded!(MessageDurability, DURABILITIES, "durability", {
+worded!(XmipMessageDurability, DURABILITIES, "durability", {
     Ephemeral,
     Durable,
     Recoverable,
@@ -106,32 +106,32 @@ worded!(MessageDurability, DURABILITIES, "durability", {
 
 // Every value of each kind, in the order the form numbers them, which only
 // grows at its end.
-const SOURCES: [MessageCreationSource; 5] = [
-    MessageCreationSource::Receive,
-    MessageCreationSource::Assignment,
-    MessageCreationSource::Transformation,
-    MessageCreationSource::Batch,
-    MessageCreationSource::Debatch,
+const SOURCES: [XmipMessageCreationSource; 5] = [
+    XmipMessageCreationSource::Receive,
+    XmipMessageCreationSource::Assignment,
+    XmipMessageCreationSource::Transformation,
+    XmipMessageCreationSource::Batch,
+    XmipMessageCreationSource::Debatch,
 ];
-const PRIORITIES: [MessagePriority; 5] = [
-    MessagePriority::Immediate,
-    MessagePriority::High,
-    MessagePriority::Normal,
-    MessagePriority::Low,
-    MessagePriority::Background,
+const PRIORITIES: [XmipMessagePriority; 5] = [
+    XmipMessagePriority::Immediate,
+    XmipMessagePriority::High,
+    XmipMessagePriority::Normal,
+    XmipMessagePriority::Low,
+    XmipMessagePriority::Background,
 ];
 const PROFILES: [ExecutionProfile; 3] = [
     ExecutionProfile::Conversation,
     ExecutionProfile::Business,
     ExecutionProfile::PassThrough,
 ];
-const DURABILITIES: [MessageDurability; 3] = [
-    MessageDurability::Ephemeral,
-    MessageDurability::Durable,
-    MessageDurability::Recoverable,
+const DURABILITIES: [XmipMessageDurability; 3] = [
+    XmipMessageDurability::Ephemeral,
+    XmipMessageDurability::Durable,
+    XmipMessageDurability::Recoverable,
 ];
 
-impl Message {
+impl XmipMessage {
     /// The Message in its one binary form, after the form's number:
     /// everything but its Sections' content, which each Section names by
     /// its Stream's identifier.
@@ -158,7 +158,7 @@ impl Message {
     }
 
     /// The Message `bytes` hold in its one binary form, and nothing after
-    /// it, each Section's Stream kept ([`Stream::kept`]) where `content`
+    /// it, each Section's Stream kept ([`XmipStream::kept`]) where `content`
     /// says its identifier's bytes are read from — the Ledger's chunks,
     /// which this crate does not reach — and how long the Stream is: its
     /// length has one home, the Stream's own record beside its chunks, not
@@ -172,7 +172,7 @@ impl Message {
     /// `content` failed.
     pub fn from_record(
         bytes: &[u8],
-        mut content: impl FnMut(StreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
+        mut content: impl FnMut(XmipStreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
     ) -> Result<Self, CodecError> {
         let mut cursor = Cursor::new(bytes);
         opened(&mut cursor, FORM, "a Message record")?;
@@ -216,7 +216,7 @@ impl Message {
             generation: recorded.generation,
             created_by: recorded.created_by,
             treatment: recorded.treatment,
-            sections: if recorded.created_by == MessageCreationSource::Batch {
+            sections: if recorded.created_by == XmipMessageCreationSource::Batch {
                 crate::Sections::Batch(Arc::new(sections))
             } else {
                 crate::Sections::Shared(Arc::from(sections))
@@ -228,15 +228,15 @@ impl Message {
 
 /// The fields before the ordered Sections.
 struct Header {
-    message_id: MessageId,
-    previous_message_id: Option<MessageId>,
+    message_id: XmipMessageId,
+    previous_message_id: Option<XmipMessageId>,
     generation: u32,
-    created_by: MessageCreationSource,
-    treatment: MessageTreatment,
+    created_by: XmipMessageCreationSource,
+    treatment: XmipMessageTreatment,
 }
 
 impl Header {
-    fn of(message: &Message) -> Self {
+    fn of(message: &XmipMessage) -> Self {
         Self {
             message_id: message.id,
             previous_message_id: message.previous_message_id,
@@ -261,13 +261,13 @@ impl Form for Header {
     }
 
     fn read(cursor: &mut Cursor<'_>) -> codec::Result<Self> {
-        let message_id = MessageId::new(cursor.u128_be()?);
-        let previous_message_id = read_optional(cursor, |c| Ok(MessageId::new(c.u128_be()?)))?;
+        let message_id = XmipMessageId::new(cursor.u128_be()?);
+        let previous_message_id = read_optional(cursor, |c| Ok(XmipMessageId::new(c.u128_be()?)))?;
         let Ok(generation) = u32::try_from(cursor.varint()?) else {
             return Err(CodecError::new("a Message's generation past u32"));
         };
         let created_by = placed(&SOURCES, cursor.byte()?, "Message creation source")?;
-        let treatment = MessageTreatment {
+        let treatment = XmipMessageTreatment {
             priority: placed(&PRIORITIES, cursor.byte()?, "Message priority")?,
             execution_profile: placed(&PROFILES, cursor.byte()?, "execution profile")?,
             durability: placed(&DURABILITIES, cursor.byte()?, "Message durability")?,
@@ -287,7 +287,7 @@ impl Form for Header {
 struct RecordedSection<'a> {
     section_id: SectionId,
     name: Option<&'a str>,
-    stream: StreamId,
+    stream: XmipStreamId,
     media_type: Option<&'a str>,
     encoding: Option<Encoding>,
     contract: Option<&'a str>,
@@ -305,7 +305,7 @@ impl<'a> RecordedSection<'a> {
         Ok(Self {
             section_id: SectionId::new(cursor.u128_be()?),
             name: read_optional(cursor, borrowed_text)?,
-            stream: StreamId::new(cursor.u128_be()?),
+            stream: XmipStreamId::new(cursor.u128_be()?),
             media_type: read_optional(cursor, borrowed_text)?,
             encoding: read_optional(cursor, |c| Encoding::named(borrowed_text(c)?))?,
             contract: read_optional(cursor, borrowed_text)?,
@@ -315,13 +315,13 @@ impl<'a> RecordedSection<'a> {
 
     fn bind(
         self,
-        content: &mut impl FnMut(StreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
-    ) -> codec::Result<MessageSection> {
+        content: &mut impl FnMut(XmipStreamId) -> Result<(u64, Arc<dyn Content>), CodecError>,
+    ) -> codec::Result<XmipMessageSection> {
         let (length, kept) = content(self.stream)?;
-        Ok(MessageSection {
+        Ok(XmipMessageSection {
             section_id: self.section_id,
             name: self.name.map(str::to_owned),
-            stream: Stream::kept(self.stream, length, self.media_type.map(media_word), kept)
+            stream: XmipStream::kept(self.stream, length, self.media_type.map(media_word), kept)
                 .written_in(self.encoding)
                 .with_context(self.context),
             contract: self.contract.map(str::to_owned),
@@ -350,12 +350,12 @@ mod tests {
             .with_value("Raw", ScalarValue::Binary(vec![0, 255]))
     }
 
-    fn received() -> Message {
-        let section = MessageSection {
+    fn received() -> XmipMessage {
+        let section = XmipMessageSection {
             section_id: SectionId::new(2),
             name: Some("body".to_string()),
-            stream: Stream::new(
-                StreamId::new(3),
+            stream: XmipStream::new(
+                XmipStreamId::new(3),
                 b"<Order/>".to_vec(),
                 Some(codec::mime::XML.into()),
             )
@@ -366,11 +366,11 @@ mod tests {
             ),
             contract: Some("xmip-core-contract-xml".to_string()),
         };
-        Message::received(
-            MessageId::new(1),
+        XmipMessage::received(
+            XmipMessageId::new(1),
             vec![section],
             context(),
-            MessageTreatment::PASS_THROUGH,
+            XmipMessageTreatment::PASS_THROUGH,
         )
     }
 
@@ -385,8 +385,8 @@ mod tests {
 
     /// Where the one Stream the tests keep is read from; any other is not
     /// kept.
-    fn ledger(stream: StreamId) -> Result<(u64, Arc<dyn Content>), CodecError> {
-        if stream != StreamId::new(3) {
+    fn ledger(stream: XmipStreamId) -> Result<(u64, Arc<dyn Content>), CodecError> {
+        if stream != XmipStreamId::new(3) {
             return Err(CodecError::new(format!(
                 "the Ledger keeps no Stream {stream:?}"
             )));
@@ -420,23 +420,26 @@ mod tests {
     #[test]
     fn a_message_is_written_byte_for_byte_as_its_form_was() {
         let first = received();
-        let assigned = first.assigned(MessageId::new(4), context());
+        let assigned = first.assigned(XmipMessageId::new(4), context());
         for (message, golden) in [(first, RECEIVED), (assigned, ASSIGNED)] {
             assert_eq!(codec::hex::encode(&message.record()), golden);
             let bytes = codec::hex::decode(golden).expect("hex");
-            assert_eq!(Message::from_record(&bytes, ledger).expect("read"), message);
+            assert_eq!(
+                XmipMessage::from_record(&bytes, ledger).expect("read"),
+                message
+            );
         }
     }
 
     #[test]
     fn a_message_comes_back_from_its_record_as_it_was() {
         let first = received();
-        let assigned = first.assigned(MessageId::new(4), context());
+        let assigned = first.assigned(XmipMessageId::new(4), context());
         for message in [first, assigned] {
             let record = message.record();
             assert_eq!(record[0], FORM);
             assert_eq!(
-                Message::from_record(&record, ledger).expect("read"),
+                XmipMessage::from_record(&record, ledger).expect("read"),
                 message
             );
         }
@@ -447,13 +450,13 @@ mod tests {
         for encoding in [Encoding::UTF_8, Encoding::UTF_16BE] {
             let mut section = received().sections()[0].clone();
             section.stream = section.stream.written_in(Some(encoding));
-            let message = Message::received(
-                MessageId::new(1),
+            let message = XmipMessage::received(
+                XmipMessageId::new(1),
                 vec![section],
                 context(),
-                MessageTreatment::PASS_THROUGH,
+                XmipMessageTreatment::PASS_THROUGH,
             );
-            let read = Message::from_record(&message.record(), ledger).expect("read");
+            let read = XmipMessage::from_record(&message.record(), ledger).expect("read");
             assert_eq!(read.sections()[0].stream.encoding(), Some(encoding));
             assert_eq!(read, message);
         }
@@ -462,22 +465,22 @@ mod tests {
     #[test]
     fn a_large_batch_binds_each_section_in_order_and_keeps_its_encoding() {
         let template = received().sections()[0].clone();
-        let sections: Vec<MessageSection> = (1..=4096)
-            .map(|id| MessageSection {
+        let sections: Vec<XmipMessageSection> = (1..=4096)
+            .map(|id| XmipMessageSection {
                 section_id: SectionId::new(id),
                 name: Some(format!("record {id}")),
                 ..template.clone()
             })
             .collect();
         let message = received().transformed(
-            MessageId::new(700),
+            XmipMessageId::new(700),
             sections,
             context(),
-            MessageCreationSource::Batch,
+            XmipMessageCreationSource::Batch,
         );
         let bytes = message.record();
         let mut lookups = 0;
-        let decoded = Message::from_record(&bytes, |stream| {
+        let decoded = XmipMessage::from_record(&bytes, |stream| {
             lookups += 1;
             ledger(stream)
         })
@@ -490,52 +493,56 @@ mod tests {
     #[test]
     fn a_bad_tail_never_reaches_the_ledger_and_a_missing_stream_stops_the_walk() {
         let sections: Vec<_> = (1..=4)
-            .map(|id| MessageSection {
+            .map(|id| XmipMessageSection {
                 section_id: SectionId::new(id),
                 name: None,
-                stream: Stream::new(StreamId::new(id), vec![], None),
+                stream: XmipStream::new(XmipStreamId::new(id), vec![], None),
                 contract: None,
             })
             .collect();
         let bytes = received()
             .transformed(
-                MessageId::new(700),
+                XmipMessageId::new(700),
                 sections,
                 context(),
-                MessageCreationSource::Batch,
+                XmipMessageCreationSource::Batch,
             )
             .record();
         let mut lookups = Vec::new();
         let mut resolve = |stream| {
             lookups.push(stream);
-            if stream == StreamId::new(3) {
+            if stream == XmipStreamId::new(3) {
                 return Err(CodecError::new("missing"));
             }
-            ledger(StreamId::new(3))
+            ledger(XmipStreamId::new(3))
         };
-        assert!(Message::from_record(&bytes[..bytes.len() - 1], &mut resolve).is_err());
-        assert!(Message::from_record(&bytes, resolve).is_err());
+        assert!(XmipMessage::from_record(&bytes[..bytes.len() - 1], &mut resolve).is_err());
+        assert!(XmipMessage::from_record(&bytes, resolve).is_err());
         assert_eq!(
             lookups,
-            vec![StreamId::new(1), StreamId::new(2), StreamId::new(3)]
+            vec![
+                XmipStreamId::new(1),
+                XmipStreamId::new(2),
+                XmipStreamId::new(3)
+            ]
         );
     }
 
     #[test]
 
     fn the_record_keeps_the_stream_by_its_identifier_not_its_bytes() {
-        let section = MessageSection {
-            stream: Stream::new(StreamId::new(3), vec![b'x'; 100_000], None),
+        let section = XmipMessageSection {
+            stream: XmipStream::new(XmipStreamId::new(3), vec![b'x'; 100_000], None),
             ..received().sections()[0].clone()
         };
-        let large = Message::received(
-            MessageId::new(1),
+        let large = XmipMessage::received(
+            XmipMessageId::new(1),
             vec![section],
             context(),
-            MessageTreatment::BUSINESS,
+            XmipMessageTreatment::BUSINESS,
         );
         assert!(large.record().len() < 400, "{}", large.record().len());
-        let read = Message::from_record(&large.record(), |_| {
+        let read = XmipMessage::from_record(&large.record(), |_| {
             Ok((100_000, Arc::new(Kept(b"xxxxxxxxx")) as Arc<dyn Content>))
         })
         .expect("a record keeps no content to check");
@@ -557,39 +564,42 @@ mod tests {
         let record = received().record();
         for cut in [0, 1, 17, record.len() - 1] {
             assert_matches!(
-                Message::from_record(&record[..cut], ledger),
+                XmipMessage::from_record(&record[..cut], ledger),
                 Err(_),
                 "{cut}"
             );
         }
         let longer = [record.as_slice(), &[0]].concat();
-        assert_matches!(Message::from_record(&longer, ledger), Err(_));
+        assert_matches!(XmipMessage::from_record(&longer, ledger), Err(_));
         let mut other_form = record;
         other_form[0] = FORM + 1;
-        assert_matches!(Message::from_record(&other_form, ledger), Err(_));
+        assert_matches!(XmipMessage::from_record(&other_form, ledger), Err(_));
     }
 
     #[test]
     fn every_enumeration_s_word_is_its_variant_s_name_and_names_it_back() {
         for source in SOURCES {
-            assert_eq!(MessageCreationSource::worded(source.word()), Some(source));
+            assert_eq!(
+                XmipMessageCreationSource::worded(source.word()),
+                Some(source)
+            );
         }
         for priority in PRIORITIES {
-            assert_eq!(MessagePriority::worded(priority.word()), Some(priority));
+            assert_eq!(XmipMessagePriority::worded(priority.word()), Some(priority));
         }
         for profile in PROFILES {
             assert_eq!(ExecutionProfile::worded(profile.word()), Some(profile));
         }
         for durability in DURABILITIES {
             assert_eq!(
-                MessageDurability::worded(durability.word()),
+                XmipMessageDurability::worded(durability.word()),
                 Some(durability)
             );
         }
         assert_eq!(
-            MessageCreationSource::Transformation.word(),
+            XmipMessageCreationSource::Transformation.word(),
             "Transformation"
         );
-        assert_eq!(MessagePriority::worded("immediate"), None);
+        assert_eq!(XmipMessagePriority::worded("immediate"), None);
     }
 }

@@ -32,8 +32,8 @@ pub use shape::{Part, Shape, ShapeError, Shaped, Stop, choose, loaded, media_typ
 use context::Context;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use stream::Stream;
-use xcore::{MessageId, SectionId};
+use stream::XmipStream;
+use xcore::{SectionId, XmipMessageId};
 
 /// What produced this Message.
 ///
@@ -42,7 +42,7 @@ use xcore::{MessageId, SectionId};
 /// new content and therefore a new Stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum MessageCreationSource {
+pub enum XmipMessageCreationSource {
     Receive,
     Assignment,
     Transformation,
@@ -56,7 +56,7 @@ pub enum MessageCreationSource {
 /// How urgently this Message should be picked up relative to others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum MessagePriority {
+pub enum XmipMessagePriority {
     Immediate,
     High,
     Normal,
@@ -79,7 +79,7 @@ pub enum ExecutionProfile {
 /// What survives a restart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum MessageDurability {
+pub enum XmipMessageDurability {
     /// Lost on restart, and that is acceptable for this Message.
     Ephemeral,
     /// Written down, but not resumed automatically.
@@ -94,38 +94,38 @@ pub enum MessageDurability {
 /// `Recoverable`. Treatment is a declaration about the work, not a measurement
 /// of the payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MessageTreatment {
-    pub priority: MessagePriority,
+pub struct XmipMessageTreatment {
+    pub priority: XmipMessagePriority,
     pub execution_profile: ExecutionProfile,
-    pub durability: MessageDurability,
+    pub durability: XmipMessageDurability,
 }
 
-impl MessageTreatment {
+impl XmipMessageTreatment {
     /// A caller is waiting. Latency over history.
     pub const CONVERSATION: Self = Self {
-        priority: MessagePriority::Immediate,
+        priority: XmipMessagePriority::Immediate,
         execution_profile: ExecutionProfile::Conversation,
-        durability: MessageDurability::Ephemeral,
+        durability: XmipMessageDurability::Ephemeral,
     };
 
     /// The default. Full history, full recovery.
     pub const BUSINESS: Self = Self {
-        priority: MessagePriority::Normal,
+        priority: XmipMessagePriority::Normal,
         execution_profile: ExecutionProfile::Business,
-        durability: MessageDurability::Recoverable,
+        durability: XmipMessageDurability::Recoverable,
     };
 
     /// Moved, not understood.
     pub const PASS_THROUGH: Self = Self {
-        priority: MessagePriority::Background,
+        priority: XmipMessagePriority::Background,
         execution_profile: ExecutionProfile::PassThrough,
-        durability: MessageDurability::Durable,
+        durability: XmipMessageDurability::Durable,
     };
 }
 
-/// [`MessageTreatment::BUSINESS`]: a Message that declares nothing gets full
+/// [`XmipMessageTreatment::BUSINESS`]: a Message that declares nothing gets full
 /// history and full recovery.
-impl Default for MessageTreatment {
+impl Default for XmipMessageTreatment {
     fn default() -> Self {
         Self::BUSINESS
     }
@@ -133,10 +133,10 @@ impl Default for MessageTreatment {
 
 /// One addressable part of a Message, over one Stream.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MessageSection {
+pub struct XmipMessageSection {
     pub section_id: SectionId,
     pub name: Option<String>,
-    pub stream: Stream,
+    pub stream: XmipStream,
     pub contract: Option<String>,
 }
 
@@ -144,16 +144,16 @@ pub struct MessageSection {
 /// share its existing allocation without copying it into a new Arc slice.
 #[derive(Clone, Debug)]
 enum Sections {
-    Shared(Arc<[MessageSection]>),
+    Shared(Arc<[XmipMessageSection]>),
     #[expect(
         clippy::rc_buffer,
         reason = "an Arc slice would allocate and copy the entire assembled Batch"
     )]
-    Batch(Arc<Vec<MessageSection>>),
+    Batch(Arc<Vec<XmipMessageSection>>),
 }
 
 impl Sections {
-    fn as_slice(&self) -> &[MessageSection] {
+    fn as_slice(&self) -> &[XmipMessageSection] {
         match self {
             Self::Shared(sections) => sections,
             Self::Batch(sections) => sections,
@@ -168,29 +168,29 @@ impl PartialEq for Sections {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Message {
-    id: MessageId,
-    previous_message_id: Option<MessageId>,
+pub struct XmipMessage {
+    id: XmipMessageId,
+    previous_message_id: Option<XmipMessageId>,
     generation: u32,
-    created_by: MessageCreationSource,
-    treatment: MessageTreatment,
+    created_by: XmipMessageCreationSource,
+    treatment: XmipMessageTreatment,
     sections: Sections,
     context: Arc<Context>,
 }
 
-impl Message {
+impl XmipMessage {
     /// A Message that starts a lineage. Generation zero, no predecessor.
     pub fn received(
-        message_id: MessageId,
-        sections: impl Into<Arc<[MessageSection]>>,
+        message_id: XmipMessageId,
+        sections: impl Into<Arc<[XmipMessageSection]>>,
         context: impl Into<Arc<Context>>,
-        treatment: MessageTreatment,
+        treatment: XmipMessageTreatment,
     ) -> Self {
         Self {
             id: message_id,
             previous_message_id: None,
             generation: 0,
-            created_by: MessageCreationSource::Receive,
+            created_by: XmipMessageCreationSource::Receive,
             treatment,
             sections: Sections::Shared(sections.into()),
             context: context.into(),
@@ -198,7 +198,7 @@ impl Message {
     }
 
     #[must_use]
-    pub const fn message_id(&self) -> MessageId {
+    pub const fn message_id(&self) -> XmipMessageId {
         self.id
     }
 
@@ -208,7 +208,7 @@ impl Message {
     /// chain. `previous_journey_id` on the Journey is the separate question of
     /// which Journey a split came out of.
     #[must_use]
-    pub const fn previous_message_id(&self) -> Option<MessageId> {
+    pub const fn previous_message_id(&self) -> Option<XmipMessageId> {
         self.previous_message_id
     }
 
@@ -219,17 +219,17 @@ impl Message {
     }
 
     #[must_use]
-    pub const fn created_by(&self) -> MessageCreationSource {
+    pub const fn created_by(&self) -> XmipMessageCreationSource {
         self.created_by
     }
 
     #[must_use]
-    pub const fn treatment(&self) -> MessageTreatment {
+    pub const fn treatment(&self) -> XmipMessageTreatment {
         self.treatment
     }
 
     #[must_use]
-    pub fn sections(&self) -> &[MessageSection] {
+    pub fn sections(&self) -> &[XmipMessageSection] {
         self.sections.as_slice()
     }
 
@@ -266,10 +266,10 @@ impl Message {
     #[must_use]
     pub fn transformed(
         &self,
-        message_id: MessageId,
-        sections: impl Into<Arc<[MessageSection]>>,
+        message_id: XmipMessageId,
+        sections: impl Into<Arc<[XmipMessageSection]>>,
         context: impl Into<Arc<Context>>,
-        created_by: MessageCreationSource,
+        created_by: XmipMessageCreationSource,
     ) -> Self {
         Self {
             id: message_id,
@@ -285,12 +285,12 @@ impl Message {
     /// Take the ordered Sections assembled by Combine. The first member
     /// provides the lineage, treatment and immutable Context.
     #[must_use]
-    pub fn batched(&self, message_id: MessageId, sections: Vec<MessageSection>) -> Self {
+    pub fn batched(&self, message_id: XmipMessageId, sections: Vec<XmipMessageSection>) -> Self {
         Self {
             id: message_id,
             previous_message_id: Some(self.id),
             generation: self.generation + 1,
-            created_by: MessageCreationSource::Batch,
+            created_by: XmipMessageCreationSource::Batch,
             treatment: self.treatment,
             sections: Sections::Batch(Arc::new(sections)),
             context: Arc::clone(&self.context),
@@ -302,12 +302,12 @@ impl Message {
     /// The Sections are shared with the previous generation rather than copied,
     /// which is the payoff for the Stream being immutable.
     #[must_use]
-    pub fn assigned(&self, message_id: MessageId, context: impl Into<Arc<Context>>) -> Self {
+    pub fn assigned(&self, message_id: XmipMessageId, context: impl Into<Arc<Context>>) -> Self {
         Self {
             id: message_id,
             previous_message_id: Some(self.id),
             generation: self.generation + 1,
-            created_by: MessageCreationSource::Assignment,
+            created_by: XmipMessageCreationSource::Assignment,
             treatment: self.treatment,
             sections: self.sections.clone(),
             context: context.into(),
@@ -321,21 +321,21 @@ impl Message {
     #[must_use]
     pub fn debatched(
         &self,
-        message_id: MessageId,
-        sections: impl Into<Arc<[MessageSection]>>,
+        message_id: XmipMessageId,
+        sections: impl Into<Arc<[XmipMessageSection]>>,
         context: impl Into<Arc<Context>>,
     ) -> Self {
         self.transformed(
             message_id,
             sections,
             context,
-            MessageCreationSource::Debatch,
+            XmipMessageCreationSource::Debatch,
         )
     }
 
     /// Treatment is declared once and carried, not re-decided per generation.
     #[must_use]
-    pub fn with_treatment(mut self, treatment: MessageTreatment) -> Self {
+    pub fn with_treatment(mut self, treatment: XmipMessageTreatment) -> Self {
         self.treatment = treatment;
         self
     }
@@ -344,23 +344,23 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::StreamId;
+    use xcore::XmipStreamId;
 
-    fn section(stream_id: u128, bytes: &[u8]) -> MessageSection {
-        MessageSection {
+    fn section(stream_id: u128, bytes: &[u8]) -> XmipMessageSection {
+        XmipMessageSection {
             section_id: SectionId::new(stream_id),
             name: Some("body".to_string()),
-            stream: Stream::new(StreamId::new(stream_id), bytes.to_vec(), None),
+            stream: XmipStream::new(XmipStreamId::new(stream_id), bytes.to_vec(), None),
             contract: None,
         }
     }
 
-    fn received() -> Message {
-        Message::received(
-            MessageId::new(1),
+    fn received() -> XmipMessage {
+        XmipMessage::received(
+            XmipMessageId::new(1),
             vec![section(10, b"<order/>")],
             Context::new(),
-            MessageTreatment::default(),
+            XmipMessageTreatment::default(),
         )
     }
 
@@ -368,12 +368,12 @@ mod tests {
     fn combine_keeps_the_assembled_allocation_and_the_first_context() {
         let first = received();
         let sections = vec![section(10, b"one"), section(11, b"two")];
-        let id = MessageId::new(2);
+        let id = XmipMessageId::new(2);
         let expected = first.transformed(
             id,
             sections.clone(),
             first.shared_context(),
-            MessageCreationSource::Batch,
+            XmipMessageCreationSource::Batch,
         );
         let address = sections.as_ptr();
         let batch = first.batched(id, sections);
@@ -381,7 +381,7 @@ mod tests {
         assert!(Arc::ptr_eq(&batch.context, &first.context));
         assert_eq!(batch, expected);
         assert_eq!(batch.record(), expected.record());
-        let next = batch.assigned(MessageId::new(3), Context::new());
+        let next = batch.assigned(XmipMessageId::new(3), Context::new());
         assert_eq!(next.sections().as_ptr(), address);
     }
 
@@ -389,12 +389,12 @@ mod tests {
     fn an_assignment_keeps_the_stream_and_advances_the_generation() {
         let first = received();
         let assigned = first.assigned(
-            MessageId::new(2),
+            XmipMessageId::new(2),
             Context::new().with_value("order.id", xcore::ScalarValue::Text("A-1".into())),
         );
 
         assert_eq!(assigned.generation(), 1);
-        assert_eq!(assigned.created_by(), MessageCreationSource::Assignment);
+        assert_eq!(assigned.created_by(), XmipMessageCreationSource::Assignment);
         assert_eq!(
             first.sections()[0].stream.id(),
             assigned.sections()[0].stream.id(),
@@ -406,10 +406,10 @@ mod tests {
     fn a_transformation_produces_a_new_stream() {
         let first = received();
         let transformed = first.transformed(
-            MessageId::new(2),
+            XmipMessageId::new(2),
             vec![section(11, b"<Order/>")],
             Context::new(),
-            MessageCreationSource::Transformation,
+            XmipMessageCreationSource::Transformation,
         );
 
         assert_ne!(
@@ -423,12 +423,12 @@ mod tests {
     fn a_debatched_part_is_the_next_generation_with_its_own_stream() {
         let first = received();
         let part = first.debatched(
-            MessageId::new(2),
+            XmipMessageId::new(2),
             vec![section(12, b"<line/>")],
             first.shared_context(),
         );
 
-        assert_eq!(part.created_by(), MessageCreationSource::Debatch);
+        assert_eq!(part.created_by(), XmipMessageCreationSource::Debatch);
         assert_eq!(part.previous_message_id(), Some(first.message_id()));
         assert_eq!(part.generation(), 1);
         assert_ne!(
@@ -440,19 +440,19 @@ mod tests {
     #[test]
     fn the_previous_generation_is_untouched() {
         let first = received();
-        let second = first.assigned(MessageId::new(2), Context::new());
+        let second = first.assigned(XmipMessageId::new(2), Context::new());
 
         assert_eq!(second.generation(), 1);
         assert_eq!(first.generation(), 0);
         assert_eq!(first.previous_message_id(), None);
-        assert_eq!(first.created_by(), MessageCreationSource::Receive);
+        assert_eq!(first.created_by(), XmipMessageCreationSource::Receive);
     }
 
     #[test]
     fn lineage_points_backwards_one_generation_at_a_time() {
         let first = received();
-        let second = first.assigned(MessageId::new(2), Context::new());
-        let third = second.assigned(MessageId::new(3), Context::new());
+        let second = first.assigned(XmipMessageId::new(2), Context::new());
+        let third = second.assigned(XmipMessageId::new(3), Context::new());
 
         assert_eq!(third.previous_message_id(), Some(second.message_id()));
         assert_eq!(second.previous_message_id(), Some(first.message_id()));
@@ -461,9 +461,9 @@ mod tests {
 
     #[test]
     fn treatment_survives_derivation() {
-        let treatment = MessageTreatment::PASS_THROUGH;
+        let treatment = XmipMessageTreatment::PASS_THROUGH;
         let first = received().with_treatment(treatment);
-        let second = first.assigned(MessageId::new(2), Context::new());
+        let second = first.assigned(XmipMessageId::new(2), Context::new());
 
         assert_eq!(second.treatment(), treatment);
     }
@@ -472,26 +472,29 @@ mod tests {
     fn the_three_treatments_differ_in_what_survives_a_restart() {
         // A declaration about the work, not a measurement of the payload.
         assert_eq!(
-            MessageTreatment::CONVERSATION.priority,
-            MessagePriority::Immediate
+            XmipMessageTreatment::CONVERSATION.priority,
+            XmipMessagePriority::Immediate
         );
         assert_eq!(
-            MessageTreatment::PASS_THROUGH.priority,
-            MessagePriority::Background
+            XmipMessageTreatment::PASS_THROUGH.priority,
+            XmipMessagePriority::Background
         );
         assert_eq!(
-            MessageTreatment::CONVERSATION.durability,
-            MessageDurability::Ephemeral
+            XmipMessageTreatment::CONVERSATION.durability,
+            XmipMessageDurability::Ephemeral
         );
         assert_eq!(
-            MessageTreatment::BUSINESS.durability,
-            MessageDurability::Recoverable
+            XmipMessageTreatment::BUSINESS.durability,
+            XmipMessageDurability::Recoverable
         );
         assert_eq!(
-            MessageTreatment::PASS_THROUGH.durability,
-            MessageDurability::Durable
+            XmipMessageTreatment::PASS_THROUGH.durability,
+            XmipMessageDurability::Durable
         );
-        assert_eq!(MessageTreatment::default(), MessageTreatment::BUSINESS);
+        assert_eq!(
+            XmipMessageTreatment::default(),
+            XmipMessageTreatment::BUSINESS
+        );
     }
 
     #[test]
@@ -500,6 +503,6 @@ mod tests {
         // Subscriptions, each opening its own Journey. If this compiles with a
         // journey accessor again, that decision has been undone by accident.
         let message = received();
-        assert_eq!(message.message_id(), MessageId::new(1));
+        assert_eq!(message.message_id(), XmipMessageId::new(1));
     }
 }

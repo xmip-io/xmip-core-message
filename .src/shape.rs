@@ -12,7 +12,7 @@
 //! The Foundation owns the trait and the choice; a technology owns one shape.
 //! Ids are the runtime's to mint, so a shape hands back parts, not Sections.
 
-use stream::Stream;
+use stream::XmipStream;
 
 /// One part of shaped content, before it has an id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,7 +43,7 @@ impl Part {
     ///
     /// # Errors
     /// The content could not be read, as `technology` reports it.
-    pub fn whole(technology: &str, stream: &Stream) -> Result<Self, ShapeError> {
+    pub fn whole(technology: &str, stream: &XmipStream) -> Result<Self, ShapeError> {
         Ok(Self::new(
             None,
             loaded(technology, stream)?,
@@ -52,13 +52,13 @@ impl Part {
     }
 }
 
-/// The content whole, as [`Stream::load`] reads it, for a shape that reads it
+/// The content whole, as [`XmipStream::load`] reads it, for a shape that reads it
 /// whole: content that could not be read is `technology`'s error, never
 /// empty content.
 ///
 /// # Errors
 /// The content could not be read; the reason is what the read met.
-pub fn loaded<'a>(technology: &str, stream: &'a Stream) -> Result<&'a [u8], ShapeError> {
+pub fn loaded<'a>(technology: &str, stream: &'a XmipStream) -> Result<&'a [u8], ShapeError> {
     stream
         .load()
         .map_err(|unread| ShapeError::unread(technology, &unread))
@@ -89,7 +89,7 @@ pub trait Shape: Send + Sync {
     ///
     /// # Errors
     /// The content is not well-formed for this shape; the reason says where.
-    fn shape(&self, stream: &Stream) -> Result<Shaped, ShapeError>;
+    fn shape(&self, stream: &XmipStream) -> Result<Shaped, ShapeError>;
 }
 
 /// Where a walk stopped and why: the reason, and the byte it stopped at.
@@ -152,7 +152,7 @@ impl std::error::Error for ShapeError {}
 /// `codec::mime` reads a media type — where a shape also finds a
 /// parameter, `charset` or `boundary`.
 #[must_use]
-pub fn media_type_of(stream: &Stream) -> Option<String> {
+pub fn media_type_of(stream: &XmipStream) -> Option<String> {
     stream
         .media_type()
         .map(codec::mime::media_type)
@@ -168,7 +168,7 @@ pub fn media_type_of(stream: &Stream) -> Option<String> {
 /// The content had to be read to recognize it and could not be.
 pub fn choose<'a>(
     shapes: &[&'a dyn Shape],
-    stream: &Stream,
+    stream: &XmipStream,
 ) -> Result<Option<&'a dyn Shape>, stream::Unread> {
     if let Some(media) = media_type_of(stream) {
         let claimed = shapes
@@ -186,7 +186,7 @@ pub fn choose<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::StreamId;
+    use xcore::XmipStreamId;
 
     struct Lines;
 
@@ -203,7 +203,7 @@ mod tests {
             bytes.contains(&b'\n')
         }
 
-        fn shape(&self, stream: &Stream) -> Result<Shaped, ShapeError> {
+        fn shape(&self, stream: &XmipStream) -> Result<Shaped, ShapeError> {
             if stream.is_empty() {
                 return Err(ShapeError::new("lines", "no lines at all").at(0));
             }
@@ -234,7 +234,7 @@ mod tests {
             true
         }
 
-        fn shape(&self, stream: &Stream) -> Result<Shaped, ShapeError> {
+        fn shape(&self, stream: &XmipStream) -> Result<Shaped, ShapeError> {
             Ok(Shaped {
                 parts: vec![Part::whole("binary", stream)?],
                 message_type: None,
@@ -242,9 +242,9 @@ mod tests {
         }
     }
 
-    fn stream(bytes: &[u8], media: Option<&str>) -> Stream {
-        Stream::new(
-            StreamId::new(7),
+    fn stream(bytes: &[u8], media: Option<&str>) -> XmipStream {
+        XmipStream::new(
+            XmipStreamId::new(7),
             bytes.to_vec(),
             media.map(xcore::Word::given),
         )
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn content_that_cannot_be_read_is_the_shapes_error_never_empty() {
-        let gone = Stream::kept(StreamId::new(8), 4, None, std::sync::Arc::new(Gone));
+        let gone = XmipStream::kept(XmipStreamId::new(8), 4, None, std::sync::Arc::new(Gone));
         let refused = Part::whole("binary", &gone).expect_err("not read");
         assert_eq!(refused.technology, "binary");
         assert!(refused.reason.contains("no chunk"), "{refused}");

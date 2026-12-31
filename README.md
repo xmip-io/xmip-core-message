@@ -3,7 +3,7 @@
 The Message: a processing unit over immutable content. A Message has an
 identity, metadata, and one or more Sections, each pointing at a Stream; it
 carries its generation, its creation source and its treatment — the three
-presets a Message declares, `MessageTreatment::CONVERSATION`, `BUSINESS` (the
+presets a Message declares, `XmipMessageTreatment::CONVERSATION`, `BUSINESS` (the
 default) and `PASS_THROUGH`, are written here beside the type — and the shape
 readers and records the content technologies share (ADR-0044).
 
@@ -49,12 +49,12 @@ The terminator is found eight bytes at a time.
 
 A Message's one binary form, what the Ledger keeps as the body of Xmip
 Storage's Message record, is here with the type (`message_record`):
-`Message::record` writes it — the form's number, the identifiers, lineage,
+`XmipMessage::record` writes it — the form's number, the identifiers, lineage,
 treatment and Context in their order, and each Section's Stream by its
 identifier, media type, encoding and context properties — each of those as
 where it stands in the Context, where that has it — never its bytes, which the
 Ledger keeps in chunks, nor its length, which the Stream's own record keeps — and
-`Message::from_record` reads it back, each Stream kept (`Stream::kept`)
+`XmipMessage::from_record` reads it back, each Stream kept (`XmipStream::kept`)
 where its caller reads it from, never whole. What the bytes hold is a
 `codec::form::Form`, `xmip-core-library-codec`'s one binary form: the
 Message with each Stream named, which only its reader can keep, and a test
