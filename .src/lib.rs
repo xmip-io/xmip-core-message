@@ -274,7 +274,7 @@ impl XmipMessage {
     }
 
     /// Its size: the bytes of every Section's Stream, read from nothing —
-    /// what `metadata:size` routes on, and what a node weighs against its
+    /// what `message.size` routes on, and what a node weighs against its
     /// ceiling to know a large Message (open problem 256).
     #[must_use]
     pub fn length(&self) -> u64 {
