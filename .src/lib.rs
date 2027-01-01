@@ -12,7 +12,7 @@
 //! treatment came from there. Two things did not survive the merge:
 //!
 //! - `journey_id`, per ADR-0013 clause 4b. A Message is published and *then*
-//!   subscribers open Journeys over it, so one Message may belong to several. A
+//!   routing creates a Journey for each Subscription that matches it, so one Message may belong to several. A
 //!   single journey identity could not express that. Journeys reference
 //!   Messages, never the reverse.
 //! - `StreamRef.immutable`, a flag that was always true. It read as though a

@@ -41,12 +41,12 @@ use codec::field::{many, optional, place, placed, read_optional, text};
 use codec::form::{Form, numbered, opened};
 use codec::writer::ByteWriter;
 use context::Context;
-use context::property::word;
+use context::record::borrowed_text;
 use std::sync::Arc;
 use stream::{BaseStream, Content, XmipStream};
 use xcore::{SectionId, Word, XmipMessageId, XmipStreamId};
 
-use crate::property_record::{borrowed_text, kept, read_kept, read_scalar, scalar};
+use crate::property_record::{kept, read_kept};
 use crate::{
     ExecutionProfile, XmipMessage, XmipMessageCreationSource, XmipMessageDurability,
     XmipMessagePriority, XmipMessageSection, XmipMessageTreatment,
@@ -137,14 +137,9 @@ impl XmipMessage {
     /// its Stream's identifier.
     #[must_use]
     pub fn record(&self) -> Vec<u8> {
-        let fields = self.context.iter().count();
-        let mut out = Vec::with_capacity(128 + 48 * fields);
+        let mut out = Vec::with_capacity(128 + 48 * self.context.iter().len());
         numbered(&mut out, FORM, &Header::of(self));
-        out.varint(fields as u64);
-        for (name, value) in self.context.iter() {
-            text(&mut out, name);
-            scalar(&mut out, value);
-        }
+        context::record::write(&mut out, &self.context);
         many(&mut out, self.sections(), |out, section| {
             out.u128_be(section.section_id.value());
             optional(out, section.name.as_deref(), text);
@@ -180,14 +175,7 @@ impl XmipMessage {
         let mut cursor = Cursor::new(bytes);
         opened(&mut cursor, FORM, "a Message record")?;
         let recorded = Header::read(&mut cursor)?;
-        let values = cursor.varint()?;
-        // Room for what the bytes can hold, whatever the count says.
-        let room = usize::try_from(values).unwrap_or(usize::MAX);
-        let mut fields = Context::with_room(room.min(cursor.remaining().len() / 2));
-        for _ in 0..values {
-            let name = word(borrowed_text(&mut cursor)?);
-            fields = fields.with_value(name, read_scalar(&mut cursor)?);
-        }
+        let fields = context::record::read(&mut cursor)?;
         let count = usize::try_from(cursor.varint()?)
             .map_err(|_size| CodecError::new("too many Message Sections"))?;
         // Keep the common single Section on the stack. For a Batch, save
